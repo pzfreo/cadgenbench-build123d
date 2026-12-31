@@ -41,9 +41,31 @@ if [[ "${1:-}" == "--one" ]]; then
     "$CGB_START_GATE" "$fid" "$WORKROOT" >> "$WORKROOT/quota_gate.log" 2>&1
   fi
   echo "[$fid] start"
-  if ! uv run --with huggingface_hub python "$HERE/harness/fetch_fixture.py" "$fid" "$IN" \
-        > "$WORKROOT/${fid}.fetch.log" 2>&1; then
-    echo "[$fid] FETCH FAILED (see work/$RUN/${fid}.fetch.log)"; exit 0
+  CACHE_DIR="$HERE/.fixture_cache/$fid"
+  if [[ ! -d "$CACHE_DIR" ]]; then
+    EXISTING_IN="$(find "$HERE/work" -maxdepth 2 -type d -name "${fid}_in" 2>/dev/null | head -n1 || true)"
+    if [[ -n "$EXISTING_IN" && -d "$EXISTING_IN" ]]; then
+      mkdir -p "$HERE/.fixture_cache"
+      TMP_CACHE="$HERE/.fixture_cache/.tmp.${fid}.$$"
+      rm -rf "$TMP_CACHE"
+      cp -a "$EXISTING_IN" "$TMP_CACHE"
+      mv "$TMP_CACHE" "$CACHE_DIR" 2>/dev/null || rm -rf "$TMP_CACHE"
+    fi
+  fi
+  if [[ -d "$CACHE_DIR" ]]; then
+    rm -rf "$IN"
+    cp -a "$CACHE_DIR" "$IN"
+    echo "cached from $CACHE_DIR" > "$WORKROOT/${fid}.fetch.log"
+  else
+    if ! uv run --with huggingface_hub python "$HERE/harness/fetch_fixture.py" "$fid" "$IN" \
+          > "$WORKROOT/${fid}.fetch.log" 2>&1; then
+      echo "[$fid] FETCH FAILED (see work/$RUN/${fid}.fetch.log)"; exit 0
+    fi
+    mkdir -p "$HERE/.fixture_cache"
+    TMP_CACHE="$HERE/.fixture_cache/.tmp.${fid}.$$"
+    rm -rf "$TMP_CACHE"
+    cp -a "$IN" "$TMP_CACHE"
+    mv "$TMP_CACHE" "$CACHE_DIR" 2>/dev/null || rm -rf "$TMP_CACHE"
   fi
   # Pick the agent driver by model id. All drivers share the same arguments and
   # output.step / stream.jsonl / filtered.log layout.
@@ -63,6 +85,9 @@ if [[ "${1:-}" == "--one" ]]; then
     mkdir -p "$HERE/logs/$RUN"
     python3 "$HERE/harness/$FILTER" "$WORK" < "$WORK/stream.jsonl" >/dev/null 2>&1 || true
     [[ -f "$WORK/filtered.log" ]] && cp "$WORK/filtered.log" "$HERE/logs/$RUN/${fid}.log"
+  fi
+  if [[ -f "$WORK/model.py" ]]; then
+    cp "$WORK/model.py" "$RESULTS/$fid/model.py"
   fi
   if [[ -f "$WORK/output.step" ]]; then
     cp "$WORK/output.step" "$RESULTS/$fid/output.step"
@@ -237,7 +262,29 @@ echo "sweep '$RUN': $n fixtures, $JOBS in parallel, model=$MODEL_ID, effort=$REA
 echo "provenance: $GIT_COMMIT ($GIT_BRANCH, dirty=$GIT_DIRTY) mcp=$MCP_VERSION@$MCP_GIT_COMMIT (dirty=$MCP_GIT_DIRTY) -> results/$RUN/run_meta.json"
 echo
 
-printf '%s\n' "$FIXES" | xargs -P "$JOBS" -I{} bash "$HERE/run_sweep.sh" --one {} "$RUN" "$MODEL" "$MCP_SPEC" "$EXEC_TIMEOUT"
+RUN_ORDER="$FIXES"
+if [[ "${CGB_NO_LPT:-0}" != "1" ]]; then
+  RUN_ORDER="$(python3 -c '
+import pathlib, sys
+root = pathlib.Path(sys.argv[1])
+fids = [ln.strip() for ln in sys.stdin if ln.strip()]
+def weight(fid: str):
+    is_edit = 1 if (fid.isdigit() and int(fid) >= 200) else 0
+    sz = 0
+    cand = root / ".fixture_cache" / fid / "input.step"
+    if cand.exists():
+        sz = cand.stat().st_size
+    else:
+        for p in (root / "work").glob(f"*/{fid}_in/input.step"):
+            sz = max(sz, p.stat().st_size)
+            break
+    return (is_edit, sz, int(fid) if fid.isdigit() else 0)
+for fid in sorted(fids, key=weight, reverse=True):
+    print(fid)
+' "$HERE" <<< "$FIXES")"
+fi
+
+printf '%s\n' "$RUN_ORDER" | xargs -P "$JOBS" -I{} bash "$HERE/run_sweep.sh" --one {} "$RUN" "$MODEL" "$MCP_SPEC" "$EXEC_TIMEOUT"
 
 echo
 collected="$(find "$HERE/results/$RUN" -name output.step 2>/dev/null | wc -l | tr -d ' ')"

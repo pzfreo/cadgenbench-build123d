@@ -56,7 +56,10 @@ on the right side of the line:
 other id, e.g. `gpt-5.5`, routes to the Codex CLI driver — see below). `mcp_spec`
 defaults to the reproducible pin `build123d-mcp==0.3.81`. `jobs` (fixtures run concurrently;
 each has its own work dir, so parallel runs never collide) defaults to `4` —
-lower it if you hit API rate limits (429s). `exec_timeout` (seconds, passed to
+lower it if you hit API rate limits (429s). By default `run_sweep.sh` schedules
+fixtures Longest-Processing-Time-First (heavy editing STEPs first, then generation;
+set `CGB_NO_LPT=1` to keep list order) and caches fetched public inputs under
+`.fixture_cache/` (gitignored). `exec_timeout` (seconds, passed to
 both drivers as `--exec-timeout`) defaults to each server's own default
 (currently 120s); Codex's own client-side `tool_timeout_sec` is fixed at 600s in
 `run_fixture_codex.sh`, so keep this under that or Codex gives up first. Each
@@ -250,13 +253,53 @@ the driver starts a loopback-only compatibility proxy which flattens only the
 before Codex dispatches them. The proxy never logs request bodies, headers, or
 credentials; `run_meta.json` records `mcp_tool_transport` and the Codex version.
 
-## Validate / package the submission
+## Pre-sweep STEP round-trip gate, 2+1 blind review, and pose canonicalization
 
-Run the packager after every sweep you care about. It always writes a local
-proxy-gate manifest first:
+Before launching a full sweep on a new `build123d` or `build123d-mcp` build, run
+the ~60–90s zero-edit STEP round-trip gate across all 32 editing fixtures:
 
 ```bash
-uv run --python 3.12 --with build123d-mcp==0.3.72 --with trimesh --with scipy \
+uv run --python 3.12 --with "git+https://github.com/huggingface/cadgenbench" \
+    --with build123d-mcp --with trimesh --with scipy --with huggingface_hub \
+    python tools/preflight_roundtrip.py --jobs 4
+```
+
+For token-efficient **`2 + 1` multi-agent sweeps with 3-way blind review**:
+
+1. Run two independent sweeps (`run_a`, `run_b`) and generate their validity
+   manifests with `package_submission.py` (using `cadgenbench.common.validity.validate_step`).
+2. List material disagreements locally (0 LLM tokens):
+   ```bash
+   uv run --python 3.12 --with build123d-mcp python tools/blind_review.py \
+       splits/all.txt results/<run_a> results/<run_b> <reviewed_run> \
+       --list-disagreements splits/disagree.txt
+   ```
+3. Run a 3rd tie-breaker sweep (`run_c`) only on `splits/disagree.txt` (~15–20
+   fixtures) and run `package_submission.py results/<run_c>`.
+4. Run the blind 3-way reviewer (`PICK_A | PICK_B | PICK_C`; deterministic 0-token
+   fast-paths handle single-valid rescues and identical editing outputs):
+   ```bash
+   uv run --python 3.12 --with build123d-mcp python tools/blind_review.py \
+       splits/all.txt results/<run_a> results/<run_b> <reviewed_run> \
+       --tiebreak-run results/<run_c> --reviewer-model gpt-6.3-astra:xhigh
+   ```
+5. Optionally apply blind `lay-flat-z0` rigid pose canonicalization (`det(R)=+1`,
+   upright XZ generation fixtures `< 200` only; editing STEPs copied byte-for-byte):
+   ```bash
+   uv run --python 3.12 --with build123d-mcp python tools/canonicalize_pose.py \
+       results/<reviewed_run> results/<reviewed_run>-layflat --mode lay-flat-z0
+   ```
+
+## Validate / package the submission
+
+Run the packager after every sweep you care about. On Apple Silicon macOS (`arm64`)
+and Linux, include `git+https://github.com/huggingface/cadgenbench` so
+`package_submission.py` runs `cadgenbench.common.validity.validate_step` directly
+(falling back automatically to `build123d-mcp`'s exact subprocess gate if omitted):
+
+```bash
+uv run --python 3.12 --with "git+https://github.com/huggingface/cadgenbench" \
+    --with build123d-mcp==0.3.90 --with trimesh --with scipy \
     python package_submission.py results/opus48-v1
 ```
 
@@ -377,27 +420,17 @@ To inspect the local change timeline later:
 python3 tools/fetch_leaderboard.py --log
 ```
 
-### The build123d-mcp gate is a proxy, not the authoritative gate
+### Local validity gate (`cadgenbench.validate_step` vs `build123d-mcp` proxy)
 
-CADGenBench's own `sanity_check_submission.py` is authoritative, but **running it
-locally does not currently work on this machine** (cadgenbench 0.2.0's deps —
-`open3d==0.19`, `nlopt==2.10` — have no macOS-x86_64 wheels, so the required
-`uv --project` env fails to build). `package_submission.py --official-sanity-check
-<path>` exists but is **not usable here** for the same reason (and separately, it
-runs the checker under the packager's own ephemeral env, which lacks the
-`cadgenbench` package entirely — either way you'd get a `ModuleNotFoundError`
-traceback per fixture, not a geometry verdict). Do not pass
-`--official-sanity-check` on this machine; do not try to build open3d/nlopt from
-source to work around it.
-
-Instead:
-- Trust the **build123d-mcp proxy gate** (what `package_submission.py` already
-  runs, no flag needed) as the local validity prediction — it shares the core
-  BRepCheck + mesh-manifold logic with the real checker.
-- The **HF Space's own gate**, which runs at scoring time on Linux (where the
-  wheels exist), is the real, authoritative verdict. Treat a local `81/81` proxy
-  pass as "expected valid," not as a substitute for uploading and checking the
-  Space's result.
+On Apple Silicon macOS (`arm64`) and Linux, `package_submission.py` automatically
+uses `cadgenbench.common.validity.validate_step` (BRepCheck + B-rep watertightness
++ welded manifold mesh + 1M-triangle + 50 MB ceiling) whenever `cadgenbench` is
+present in the `uv run` environment (`--with "git+https://github.com/huggingface/cadgenbench"`
+paired with `--with build123d-mcp==0.3.90` for compatible `build123d`/`OCP` wheels),
+without needing `sanity_check_submission.py` or `open3d`/`nlopt` on `x86_64`. When
+`cadgenbench` is omitted, it falls back cleanly to `build123d-mcp`'s out-of-process
+exact mesh gate. The Hugging Face Space's Linux evaluation remains the final
+authority.
 
 ## Layout
 

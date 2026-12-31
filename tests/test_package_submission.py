@@ -1,8 +1,10 @@
 import unittest
 
 from package_submission import (
+    MAX_STEP_FILE_BYTES,
     derive_submission_name,
     describe_task_sources,
+    proxy_gate,
     resolve_display_name,
     resolve_submission_name,
 )
@@ -93,6 +95,35 @@ class SubmissionNameTests(unittest.TestCase):
         self.assertEqual(len(notes), 2)
         self.assertIn("Editing fixtures 202,240 overridden", notes[1])
         self.assertIn("repair-first-then-strict-recognition", notes[1])
+
+    def test_proxy_gate_rejects_empty_and_oversized_step_files(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            empty = Path(tmp) / "empty.step"
+            empty.write_bytes(b"")
+            rep = proxy_gate(empty, engine="build123d-mcp")
+            self.assertFalse(rep["passes_gate"])
+            self.assertIn("empty", rep["reasons"][0])
+
+            nonempty = Path(tmp) / "big.step"
+            nonempty.write_bytes(b"ISO-10303-21;")
+            orig_stat = Path.stat
+
+            class FakeStat:
+                st_size = MAX_STEP_FILE_BYTES + 1
+
+            with mock.patch.object(
+                Path,
+                "stat",
+                autospec=True,
+                side_effect=lambda p: FakeStat() if p == nonempty else orig_stat(p),
+            ):
+                rep_big = proxy_gate(nonempty, engine="build123d-mcp")
+            self.assertFalse(rep_big["passes_gate"])
+            self.assertIn("ceiling", rep_big["reasons"][0])
 
 
 if __name__ == "__main__":

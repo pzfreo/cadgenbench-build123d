@@ -54,12 +54,24 @@ def _load_validity_manifest(run_dir: Path | None) -> dict[str, dict[str, Any]]:
         status = entry.get("proxy_status")
         if status in ("PASS", "FAIL", "ERROR"):
             out[str(fid)] = {
-                "valid": status == "PASS",
+                "valid": {"PASS": True, "FAIL": False}.get(status),
                 "status": status,
+                "error": entry.get("error"),
                 "reasons": list(entry.get("proxy_reasons") or []),
                 "engine": entry.get("proxy_gate_engine"),
             }
     return out
+
+
+def validity_check_crashes(fids: list[str], run_dirs: list[Path | None]) -> list[str]:
+    """Candidates whose validity check crashed, which says nothing about the part itself."""
+    return [
+        f"{run_dir.name}/{fid}: {entry.get('error')}"
+        for run_dir in run_dirs
+        if run_dir is not None
+        for fid, entry in _load_validity_manifest(run_dir).items()
+        if fid in fids and entry["status"] == "ERROR"
+    ]
 
 
 def extract_session_trace(work_stream: Path) -> str | None:
@@ -514,6 +526,7 @@ def precompute_review_bundle(fid: str, tmp_work: Path, is_edit: bool) -> dict[st
             bundle["candidates"][label] = {
                 "present": True,
                 "cgb_valid": False,
+                "measure_error": f"{type(exc).__name__}: {exc}",
                 "gate": {"passes_gate": False, "reasons": [f"{type(exc).__name__}: {exc}"]},
             }
 
@@ -828,6 +841,9 @@ def review_one(
         val_slot_c = _load_validity_manifest(tiebreak_run).get(fid) if tiebreak_run is not None else None
         for label, v_entry in (("cand_a", val_slot_a), ("cand_b", val_slot_b), ("cand_c", val_slot_c)):
             if v_entry is not None and label in (bundle.get("candidates") or {}):
+                measure_error = bundle["candidates"][label].get("measure_error")
+                if v_entry["valid"] and measure_error:
+                    raise RuntimeError(f"[{fid}] {label} is valid but could not be measured: {measure_error}")
                 bundle["candidates"][label]["cgb_valid"] = v_entry["valid"]
                 if v_entry["reasons"]:
                     bundle["candidates"][label]["cgb_validity_reasons"] = v_entry["reasons"]
@@ -1170,6 +1186,15 @@ def main() -> int:
             fids.append(tok)
     if not fids:
         print("ERROR: no fixture IDs", file=sys.stderr)
+        return 2
+
+    crashes = validity_check_crashes(fids, [args.run_a, args.run_b, args.tiebreak_run])
+    if crashes:
+        print(
+            "ERROR: the validity check crashed, so these candidates are neither valid nor invalid. "
+            "Fix the environment and re-run package_submission.py (see README):\n  " + "\n  ".join(crashes),
+            file=sys.stderr,
+        )
         return 2
 
     if args.list_disagreements is not None:

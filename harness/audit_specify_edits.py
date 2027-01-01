@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Audit CADGenBench editing outputs with specify-core (no OCCT or Hausdorff).
+"""Audit CADGenBench editing outputs with specify-pmi (no OCCT or Hausdorff).
 
 Compares each fixture's ``input.step`` against ``results/<run>/<id>/output.step``
-using ``specify-core``'s pure-Rust STEP loader, feature recogniser, and revision
+using ``specify-pmi``'s pure-Rust STEP loader, feature recogniser, and revision
 differ plus an analytic face-signature multiset diff (covering bare planar wall
 offsets and pure tangential feature slides without mesh tessellation).
 
 Usage:
-  uv run --with specify-core python harness/audit_specify_edits.py \\
+  uv run --with "specify-pmi>=0.6,<0.7" python harness/audit_specify_edits.py \\
       work/<run> results/<run>
 """
 
@@ -47,16 +47,16 @@ def summarize_edit_diff(
     *,
     same_bytes: bool = False,
 ) -> dict[str, Any]:
-    """Classify an edit candidate from specify-core analyse() + diff() payloads."""
-    # Never forward specify-core's PMI migration verdict ("ok") as CAD correctness.
+    """Classify an edit candidate from specify-pmi analyse() + diff() payloads."""
+    # Never forward specify-pmi's PMI migration verdict ("ok") as CAD correctness.
     features = [
         item
         for item in diff_report.get("features", [])
         if isinstance(item, dict)
     ]
-    adapted = [f for f in features if f.get("status") == "adapted"]
-    orphaned = [f for f in features if f.get("status") == "orphaned"]
-    added = [f for f in features if f.get("status") == "new"]
+    adapted = [f for f in features if f.get("class") == "adapted"]
+    orphaned = [f for f in features if f.get("class") == "orphaned"]
+    added = [f for f in features if f.get("class") == "new"]
 
     old_faces = old_analysis.get("faces", [])
     new_faces = new_analysis.get("faces", [])
@@ -66,11 +66,10 @@ def summarize_edit_diff(
     old_only_faces = sum((old_counts - new_counts).values())
     new_only_faces = sum((new_counts - old_counts).values())
 
-    measures = diff_report.get("measures", {})
-    old_m = measures.get("old", {}) if isinstance(measures, dict) else {}
-    new_m = measures.get("new", {}) if isinstance(measures, dict) else {}
-    vol_delta = float(new_m.get("volume", 0.0)) - float(old_m.get("volume", 0.0))
-    area_delta = float(new_m.get("area", 0.0)) - float(old_m.get("area", 0.0))
+    # Index, not .get(): a changed report format must fail, not read as "no change".
+    old_m, new_m = diff_report["measures"]["old"], diff_report["measures"]["new"]
+    vol_delta = 0.0 if same_bytes else float(new_m["volume"]) - float(old_m["volume"])
+    area_delta = 0.0 if same_bytes else float(new_m["area"]) - float(old_m["area"])
 
     has_feature_delta = bool(adapted or orphaned or added)
     has_measure_delta = abs(vol_delta) > 1e-3 or abs(area_delta) > 1e-2
@@ -101,15 +100,15 @@ def summarize_edit_diff(
         "adapted_count": len(adapted),
         "orphaned_count": len(orphaned),
         "added_count": len(added),
-        "adapted_ids": [str(f.get("id", "")) for f in adapted],
-        "orphaned_ids": [str(f.get("id", "")) for f in orphaned],
-        "added_ids": [str(f.get("id", "")) for f in added],
+        "adapted_ids": [str(f.get("old", "")) for f in adapted],
+        "orphaned_ids": [str(f.get("old", "")) for f in orphaned],
+        "added_ids": [str(f.get("new", "")) for f in added],
     }
 
 
 def audit_pair(input_step: Path, output_step: Path) -> dict[str, Any]:
-    """Run specify-core on one (input.step, output.step) pair."""
-    from specify_core import api
+    """Run specify-pmi on one (input.step, output.step) pair."""
+    from specify_pmi import api
 
     old_bytes = input_step.read_bytes()
     new_bytes = output_step.read_bytes()
@@ -127,7 +126,7 @@ def audit_pair(input_step: Path, output_step: Path) -> dict[str, Any]:
     new_part = api.load(output_step)
     old_analysis = api.analyse(old_part)
     new_analysis = api.analyse(new_part)
-    diff_report = api.diff(old_part, new_part)
+    diff_report = api.diff(old_part, new_part)["report"]
     return summarize_edit_diff(old_analysis, new_analysis, diff_report)
 
 

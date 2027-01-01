@@ -314,7 +314,7 @@ and Linux, include `git+https://github.com/huggingface/cadgenbench` so
 
 ```bash
 uv run --python 3.12 --with "git+https://github.com/huggingface/cadgenbench" \
-    --with build123d-mcp==0.4.1 --with trimesh --with scipy \
+    --with build123d-mcp==0.4.1 --with "build123d==0.12.*" --with trimesh --with scipy \
     python package_submission.py results/opus48-v1
 ```
 
@@ -442,7 +442,8 @@ On Apple Silicon macOS (`arm64`) and Linux, `package_submission.py` automaticall
 uses `cadgenbench.common.validity.validate_step` (BRepCheck + B-rep watertightness
 + welded manifold mesh + 1M-triangle + 50 MB ceiling) whenever `cadgenbench` is
 present in the `uv run` environment (`--with "git+https://github.com/huggingface/cadgenbench"`
-paired with `--with build123d-mcp==0.4.1` for compatible `build123d`/`OCP` wheels),
+paired with `--with build123d-mcp==0.4.1 --with "build123d==0.12.*"`: CADGenBench's check
+crashes on the Open CASCADE bindings of build123d 0.13 and later),
 without needing `sanity_check_submission.py` or `open3d`/`nlopt` on `x86_64`. When
 `cadgenbench` is omitted, it falls back cleanly to `build123d-mcp`'s out-of-process
 exact mesh gate. The Hugging Face Space's Linux evaluation remains the final

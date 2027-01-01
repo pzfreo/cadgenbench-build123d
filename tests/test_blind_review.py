@@ -168,6 +168,21 @@ class BlindReviewAndPoseTests(unittest.TestCase):
         assert consensus is not None
         self.assertEqual(consensus["majority_pair"], "A_and_C")
 
+    def test_a_crashed_validity_check_stops_the_review_before_any_model_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "ids.txt").write_text("106\n")
+            for run, status in (("one", "PASS"), ("two", "ERROR")):
+                (root / run).mkdir()
+                (root / run / "manifest.json").write_text(
+                    json.dumps({"fixtures": {"106": {"proxy_status": status, "error": "no Shell_s"}}})
+                )
+            self.assertIsNone(_load_validity_manifest(root / "two")["106"]["valid"])
+            argv = ["blind_review.py", *(str(root / n) for n in ("ids.txt", "one", "two")), "out"]
+            with mock.patch("sys.argv", argv), mock.patch.object(br, "review_one") as review:
+                self.assertEqual(br.main(), 2)
+            review.assert_not_called()
+
     def test_load_validity_manifest_and_session_trace(self):
         with tempfile.TemporaryDirectory() as tmp:
             rdir = Path(tmp)

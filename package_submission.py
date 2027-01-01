@@ -540,6 +540,9 @@ def main():
     print(f"fixtures listed   : {n}")
     print(f"output present    : {n_present}/{n}  ({n - n_present} missing -> score 0)")
     print(f"local gate ({gate_engine}) PASS : {n_valid}/{n_present} present")
+    crashed = {fid: e["error"] for fid, e in manifest["fixtures"].items() if e.get("proxy_status") == "ERROR"}
+    if crashed:
+        print(f"local gate CRASHED: {len(crashed)}/{n_present} not checked, validity unknown: {next(iter(crashed.values()))}")
     if args.official_sanity_check:
         print(f"official gate PASS: {n_official_pass}/{n_present} present")
     else:

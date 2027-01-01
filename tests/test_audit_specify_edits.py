@@ -1,3 +1,5 @@
+import pytest
+
 from harness.audit_specify_edits import summarize_edit_diff
 
 
@@ -63,7 +65,7 @@ def test_summarize_edit_diff_catches_tangential_move_at_zero_volume_delta():
     }
     report = {
         "verdict": "ok",
-        "features": [{"id": "holes:0", "status": "adapted", "moved": [8.0, 0.0, 0.0]}],
+        "features": [{"old": "holes:0", "new": "holes:0", "class": "adapted", "moved": [8.0, 0.0, 0.0]}],
         "measures": {
             "old": {"volume": 900.0, "area": 550.0},
             "new": {"volume": 900.0, "area": 550.0},
@@ -110,8 +112,8 @@ def test_summarize_edit_diff_catches_bare_planar_offset_and_orphaned_collateral(
     collateral_report = dict(
         bare_report,
         features=[
-            {"id": "fillets:0", "status": "orphaned"},
-            {"id": "fillets:1", "status": "orphaned"},
+            {"old": "fillets:0", "class": "orphaned"},
+            {"old": "fillets:1", "class": "orphaned"},
         ],
     )
     collateral_summary = summarize_edit_diff(
@@ -120,3 +122,8 @@ def test_summarize_edit_diff_catches_bare_planar_offset_and_orphaned_collateral(
     assert collateral_summary["classification"] == "feature_edit"
     assert collateral_summary["orphaned_count"] == 2
     assert collateral_summary["orphaned_ids"] == ["fillets:0", "fillets:1"]
+
+
+def test_a_changed_report_format_fails_instead_of_reading_as_no_change():
+    with pytest.raises(KeyError):
+        summarize_edit_diff({"faces": []}, {"faces": []}, {"markdown": "", "report": {}})

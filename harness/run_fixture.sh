@@ -125,7 +125,8 @@ MCP_HTTP_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.
 HTTP_MCP_SPEC="${MCP_SPEC/build123d-mcp/build123d-mcp[http]}"
 MCP_HTTP_ARGS=(--no-sandbox --disable-tool-groups drawing --transport http --host 127.0.0.1 --port "$MCP_HTTP_PORT" --session-idle-timeout 0)
 [[ -n "$EXEC_TIMEOUT" ]] && MCP_HTTP_ARGS+=(--exec-timeout "$EXEC_TIMEOUT")
-uv tool run --python 3.12 ${OVERRIDE_ARGS[@]+"${OVERRIDE_ARGS[@]}"} "$HTTP_MCP_SPEC" "${MCP_HTTP_ARGS[@]}" > "$WORK/mcp_http.log" 2>&1 &
+# Start it in $WORK, where the prompt says input.step is.
+(cd "$WORK" && exec uv tool run --python 3.12 ${OVERRIDE_ARGS[@]+"${OVERRIDE_ARGS[@]}"} "$HTTP_MCP_SPEC" "${MCP_HTTP_ARGS[@]}") > "$WORK/mcp_http.log" 2>&1 &
 MCP_HTTP_PID=$!
 
 MCP_READY=false

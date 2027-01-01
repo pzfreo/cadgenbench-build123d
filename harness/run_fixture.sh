@@ -22,6 +22,17 @@ MODEL="${3:-claude-opus-4-8}"
 MCP_SPEC="${4:-build123d-mcp==0.4.1}"
 EXEC_TIMEOUT="${5:-}"
 
+# Default to the Claude subscription login so runs never bill ANTHROPIC_API_KEY by
+# accident. Set CGB_CLAUDE_USE_API_KEY=1 to use the key instead.
+if [[ "${CGB_CLAUDE_USE_API_KEY:-0}" != "1" ]]; then
+  unset ANTHROPIC_API_KEY
+fi
+
+# Optional uv overrides file (e.g. to run a build123d release the normal resolve
+# does not pick yet). Passed as a flag because Codex does not forward UV_OVERRIDE.
+OVERRIDE_ARGS=()
+[[ -n "${CGB_UV_OVERRIDES:-}" ]] && OVERRIDE_ARGS=(--overrides "$CGB_UV_OVERRIDES")
+
 # Optional reasoning-effort suffix on the model id: "claude-fable-5:xhigh" ->
 # model "claude-fable-5" + --effort xhigh (levels: low|medium|high|xhigh|max).
 # No suffix => Claude Code's default effort. Mirrors run_fixture_codex.sh so
@@ -114,7 +125,7 @@ MCP_HTTP_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.
 HTTP_MCP_SPEC="${MCP_SPEC/build123d-mcp/build123d-mcp[http]}"
 MCP_HTTP_ARGS=(--no-sandbox --disable-tool-groups drawing --transport http --host 127.0.0.1 --port "$MCP_HTTP_PORT" --session-idle-timeout 0)
 [[ -n "$EXEC_TIMEOUT" ]] && MCP_HTTP_ARGS+=(--exec-timeout "$EXEC_TIMEOUT")
-uv tool run --python 3.12 "$HTTP_MCP_SPEC" "${MCP_HTTP_ARGS[@]}" > "$WORK/mcp_http.log" 2>&1 &
+uv tool run --python 3.12 ${OVERRIDE_ARGS[@]+"${OVERRIDE_ARGS[@]}"} "$HTTP_MCP_SPEC" "${MCP_HTTP_ARGS[@]}" > "$WORK/mcp_http.log" 2>&1 &
 MCP_HTTP_PID=$!
 
 MCP_READY=false

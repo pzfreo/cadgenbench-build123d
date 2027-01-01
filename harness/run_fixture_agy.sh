@@ -96,7 +96,7 @@ echo "mode:    read-only plan, then resumed accept-edits execution"
 echo "prompt:  $PROMPT_STYLE"
 
 cd "$WORK"
-uv tool run --python 3.12 "$MCP_SPEC" --version >/dev/null 2>&1 || true
+uv tool run --python 3.12 ${CGB_UV_OVERRIDES:+--overrides "$CGB_UV_OVERRIDES"} "$MCP_SPEC" --version >/dev/null 2>&1 || true
 
 PROMPT_TEXT="$(< prompt.txt)"
 if [[ "$PROMPT_STYLE" == "official-baseline-minimal-mcp" && "$TASK" == "generation" ]]; then

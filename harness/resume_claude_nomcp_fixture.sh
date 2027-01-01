@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Resume an interrupted Claude Code no-MCP fixture without replaying its tokens.
 set -euo pipefail
+# Default to the Claude subscription login so runs never bill ANTHROPIC_API_KEY by
+# accident. Set CGB_CLAUDE_USE_API_KEY=1 to use the key instead.
+if [[ "${CGB_CLAUDE_USE_API_KEY:-0}" != "1" ]]; then
+  unset ANTHROPIC_API_KEY
+fi
 
 TEMP_WORK="${1:?temporary fixture workdir}"
 REAL_WORK="${2:?persistent fixture workdir}"

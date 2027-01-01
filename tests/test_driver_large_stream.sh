@@ -14,7 +14,7 @@ mkdir -p "$TMP/in" "$TMP/out"
 : > "$TMP/in/input.step"
 echo "Increase the bore diameter from 10 mm to 12 mm." > "$TMP/in/edit_description.txt"
 
-PATH="$ROOT/tests/fake-bin:$PATH" FAKE_CLAUDE_MODE=large-success \
+ANTHROPIC_API_KEY=must-not-be-used PATH="$ROOT/tests/fake-bin:$PATH" FAKE_CLAUDE_MODE=large-success \
   "$ROOT/harness/run_fixture.sh" \
   "$TMP/in" "$TMP/out" claude-fable-5-1:high build123d-mcp==0.3.83 240 \
   > "$TMP/driver.log" 2>&1

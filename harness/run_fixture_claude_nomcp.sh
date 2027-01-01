@@ -10,6 +10,12 @@ MCP_SPEC="${4:-none}"
 EXEC_TIMEOUT="${5:-}"
 PROMPT_STYLE="${CGB_PROMPT_STYLE:-tuned-nomcp}"
 
+# Default to the Claude subscription login so runs never bill ANTHROPIC_API_KEY by
+# accident. Set CGB_CLAUDE_USE_API_KEY=1 to use the key instead.
+if [[ "${CGB_CLAUDE_USE_API_KEY:-0}" != "1" ]]; then
+  unset ANTHROPIC_API_KEY
+fi
+
 [[ "$MCP_SPEC" == "none" ]] || { echo "ERROR: no-MCP driver requires mcp_spec=none"; exit 1; }
 MODEL_EFFORT=""
 case "$MODEL" in

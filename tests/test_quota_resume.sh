@@ -9,7 +9,7 @@ trap cleanup EXIT
 mkdir -p "$TMP/in" "$TMP/out"
 : > "$TMP/in/input.png"
 
-PATH="$ROOT/tests/fake-bin:$PATH" \
+ANTHROPIC_API_KEY=must-not-be-used PATH="$ROOT/tests/fake-bin:$PATH" \
 CGB_QUOTA_RESET_GRACE_SECONDS=0 \
 CGB_QUOTA_RESUME_SPACING_SECONDS=0 \
   "$ROOT/harness/run_fixture.sh" \

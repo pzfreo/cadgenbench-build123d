@@ -133,7 +133,7 @@ case "$MODEL_ID" in
     PROVIDER_ENDPOINT="default"
     MCP_TOOL_TRANSPORT="persistent-loopback-http"
     AGENT_MODE="single-turn-quota-resumable"
-    if [[ -n "${ANTHROPIC_API_KEY:-}" ]]; then
+    if [[ "${CGB_CLAUDE_USE_API_KEY:-0}" == "1" && -n "${ANTHROPIC_API_KEY:-}" ]]; then
       CREDENTIAL_SOURCE="anthropic-api-key"
     else
       CREDENTIAL_SOURCE="claude-subscription"
@@ -176,6 +176,15 @@ if [[ "$AGENT_DRIVER" == "antigravity-cli" ]]; then
   [[ -n "$AGY_CLI_VERSION" ]] || AGY_CLI_VERSION="unknown"
 fi
 
+# Optional uv overrides file, made absolute because drivers run from temp dirs.
+OVERRIDE_ARGS=()
+if [[ -n "${CGB_UV_OVERRIDES:-}" ]]; then
+  [[ -f "$CGB_UV_OVERRIDES" ]] || { echo "ERROR: CGB_UV_OVERRIDES file not found: $CGB_UV_OVERRIDES"; exit 1; }
+  CGB_UV_OVERRIDES="$(cd "$(dirname "$CGB_UV_OVERRIDES")" && pwd)/$(basename "$CGB_UV_OVERRIDES")"
+  export CGB_UV_OVERRIDES
+  OVERRIDE_ARGS=(--overrides "$CGB_UV_OVERRIDES")
+fi
+
 mkdir -p "$HERE/work/$RUN" "$HERE/results/$RUN"
 FIXES="$(sed 's/#.*//' "$LIST" | tr -d '[:blank:]' | grep -E '^[0-9]+$' || true)"
 n="$(printf '%s\n' "$FIXES" | grep -c . || true)"
@@ -195,9 +204,13 @@ FIX_JSON="$(printf '%s\n' "$FIXES" | awk 'NF{if(c++)printf ",";printf "\"%s\"",$
 # Resolve the spec to the actual installed version so provenance records what ran.
 if [[ "$MCP_SPEC" == "none" ]]; then
   MCP_VERSION="none"
+  BUILD123D_VERSION="not-applicable"
 else
-  MCP_VERSION="$(uv tool run --python 3.12 "$MCP_SPEC" --version 2>/dev/null | awk '{print $NF}' || true)"
+  MCP_VERSION="$(uv tool run --python 3.12 ${OVERRIDE_ARGS[@]+"${OVERRIDE_ARGS[@]}"} "$MCP_SPEC" --version 2>/dev/null | awk '{print $NF}' || true)"
   [[ -n "$MCP_VERSION" ]] || MCP_VERSION="unknown"
+  BUILD123D_VERSION="$(uv tool run --python 3.12 ${OVERRIDE_ARGS[@]+"${OVERRIDE_ARGS[@]}"} --from "$MCP_SPEC" \
+    python -c 'from importlib.metadata import version; print(version("build123d"))' 2>/dev/null || true)"
+  [[ -n "$BUILD123D_VERSION" ]] || BUILD123D_VERSION="unknown"
 fi
 MCP_GIT_COMMIT="not-applicable"
 MCP_GIT_BRANCH="not-applicable"
@@ -220,7 +233,7 @@ fi
 # instead use the fixture-local persistent HTTP server in run_fixture.sh.
 if [[ "$AGENT_DRIVER" == "antigravity-cli" ]]; then
   command -v agy >/dev/null || { echo "ERROR: 'agy' not on PATH"; exit 1; }
-  AGY_MCP_ARGS=(mcp add build123d uv tool run --python 3.12 "$MCP_SPEC" --no-sandbox --disable-tool-groups drawing)
+  AGY_MCP_ARGS=(mcp add build123d uv tool run --python 3.12 ${OVERRIDE_ARGS[@]+"${OVERRIDE_ARGS[@]}"} "$MCP_SPEC" --no-sandbox --disable-tool-groups drawing)
   if [[ "${CGB_PROMPT_STYLE:-default}" == "official-baseline-minimal-mcp" ]]; then
     AGY_MCP_ARGS+=(--tools "prepare_drawing,crop_drawing,execute_file,measure,render_view,cross_sections,validate,export")
   fi
@@ -245,6 +258,8 @@ cat > "$HERE/results/$RUN/run_meta.json" <<JSON
   "prompt_style": "${CGB_PROMPT_STYLE:-default}",
   "mcp_spec": "$MCP_SPEC",
   "mcp_version": "$MCP_VERSION",
+  "build123d_version": "$BUILD123D_VERSION",
+  "uv_overrides": "${CGB_UV_OVERRIDES:-none}",
   "mcp_git_commit": "$MCP_GIT_COMMIT",
   "mcp_git_branch": "$MCP_GIT_BRANCH",
   "mcp_git_dirty": $MCP_GIT_DIRTY,

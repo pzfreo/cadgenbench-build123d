@@ -1,4 +1,6 @@
 import json
+import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -177,6 +179,32 @@ class BlindReviewAndPoseTests(unittest.TestCase):
             out_txt = dst.read_text()
             # (10, 2, 40) under Rx(-90) -> (10, 40, -2)
             self.assertIn("#6 = CARTESIAN_POINT('',(10.0,40.0,-2.0));", out_txt)
+
+
+class PromptsHoldNoAnswersTests(unittest.TestCase):
+    """Prompts must not repeat benchmark edit values or phrases (set CGB_INPUTS or populate .fixture_cache/)."""
+
+    def test_prompts_share_no_values_or_phrases_with_requests(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        inputs = Path(os.environ.get("CGB_INPUTS") or repo_root / ".fixture_cache")
+        requests = {p.parent.name: p.read_text() for p in inputs.glob("2*/edit_description.txt")}
+        if not requests:
+            self.skipTest("no fetched edit requests")
+        change_mm = re.compile(r"(\d+(?:\.\d+)?)\s*mm\b[^.\d]{0,40}?\bto\s+(\d+(?:\.\d+)?)\s*mm")
+        change_bare = re.compile(r"\bfrom\s+(\d+(?:\.\d+)?)(?:\s*mm)?\s+to\s+(\d+(?:\.\d+)?)(?:\s*mm)?\b", re.I)
+        for prompt in sorted((repo_root / "harness").glob("prompt_*.txt")):
+            text = prompt.read_text()
+            vals = set(change_mm.findall(text)) | set(change_bare.findall(text))
+            phrases = self._phrases(text)
+            for fid, request in requests.items():
+                req_vals = set(change_mm.findall(request)) | set(change_bare.findall(request))
+                self.assertFalse(vals & req_vals, f"{prompt.name} shares values with {fid}: {vals & req_vals}")
+                self.assertFalse(phrases & self._phrases(request), f"{prompt.name} shares phrase with {fid}")
+
+    @staticmethod
+    def _phrases(text: str, n: int = 5) -> set[tuple[str, ...]]:
+        words = re.findall(r"[a-z0-9]+", text.lower())
+        return {tuple(words[i : i + n]) for i in range(len(words) - n + 1)}
 
 
 if __name__ == "__main__":

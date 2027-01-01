@@ -204,3 +204,31 @@ def test_audit_accepts_specify_inspect_features_select_faces_and_diff_step(
     assert result["select_faces_calls"] == 1
     assert result["diff_step_calls"] == 1
     assert result["resolution_requirement_satisfied"] is True
+
+
+def test_audit_accepts_inspect_surfaces_as_targeted_recognition(tmp_path: Path):
+    stream = tmp_path / "stream.jsonl"
+    stream.write_text(
+        "\n".join(
+            [
+                _assistant("inventory", "inspect_features", {"target": "input.step"}),
+                _result("inventory", {"families": {}}),
+                _assistant(
+                    "surf",
+                    "inspect_surfaces",
+                    {"target": "input.step", "kinds": "cylinder", "stacks": True},
+                ),
+                _result("surf", {"returned": 2, "surfaces": [{"kind": "cylinder"}]}),
+                _assistant(
+                    "execute",
+                    "execute",
+                    {"code": "part = import_step('input.step')\nfaces = select_faces(part, faces=desc)"},
+                ),
+            ]
+        )
+    )
+    result = audit(stream)
+    assert result["recognition_completed"] is True
+    assert result["targeted_calls"] == 1
+    assert result["targeted_hits"] == 1
+    assert result["resolution_requirement_satisfied"] is True

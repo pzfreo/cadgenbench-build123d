@@ -8,7 +8,7 @@
 #   fixture_input_dir : holds input.png (generation) and optionally input.step (editing)
 #   work_dir          : output.step + stream.jsonl + filtered.log land here
 #   model             : claude model id (default: claude-opus-4-8)
-#   mcp_spec          : build123d-mcp version spec for uv tool run (default: build123d-mcp==0.3.81)
+#   mcp_spec          : build123d-mcp version spec for uv tool run (default: build123d-mcp==0.3.90)
 #   exec_timeout      : seconds, passed as --exec-timeout (default: server's own, 120s)
 #
 # Live log (in another terminal):
@@ -19,7 +19,7 @@ set -euo pipefail
 FIX="${1:?fixture input dir}"
 WORK="${2:?work dir}"
 MODEL="${3:-claude-opus-4-8}"
-MCP_SPEC="${4:-build123d-mcp==0.3.81}"
+MCP_SPEC="${4:-build123d-mcp==0.3.90}"
 EXEC_TIMEOUT="${5:-}"
 
 # Optional reasoning-effort suffix on the model id: "claude-fable-5:xhigh" ->
@@ -292,7 +292,10 @@ run_claude_turn() {
       # The init event normally arrives first, but rejected rate-limit events also
       # carry the conversation id. Accept either so an unusually early rejection
       # can still be resumed rather than abandoning the fixture.
-      SESSION_ID="$(jq -r 'select(.session_id? | type == "string") | .session_id' "$attempt_log" 2>/dev/null | head -n1)"
+      # first(...) stops jq at the first match with no pipe: `jq | head -n1` made jq
+      # die of SIGPIPE on a large stream, which under pipefail killed the driver
+      # right here (skipping cleanup, the audit and quota resume).
+      SESSION_ID="$(jq -Rrn 'first(inputs | fromjson? | select(.session_id? | type == "string") | .session_id) // empty' "$attempt_log" 2>/dev/null || true)"
       [[ "$SESSION_ID" != "null" ]] || SESSION_ID=""
     fi
 
@@ -322,8 +325,8 @@ run_claude_turn() {
 run_claude_turn "main" "$BASE_PROMPT" || exit $?
 
 if [[ "$TASK" == "editing" ]]; then
-  python3 "$HERE/audit_claude_recognition.py" stream.jsonl > recognition_audit.json
-  if ! jq -e '.recognition_completed and .resolution_requirement_satisfied' recognition_audit.json >/dev/null; then
+  python3 "$HERE/audit_claude_recognition.py" stream.jsonl > recognition_audit.json 2>/dev/null || true
+  if ! jq -e '.recognition_completed and .resolution_requirement_satisfied' recognition_audit.json >/dev/null 2>&1; then
     echo "WARNING: prompt-guided recognition workflow was not fully used; see recognition_audit.json"
   fi
 fi

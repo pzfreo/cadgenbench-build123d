@@ -15,7 +15,7 @@ set -euo pipefail
 FIX="${1:?fixture input dir}"
 WORK="${2:?work dir}"
 MODEL="${3:-agy/gemini-3.7-flash-high}"
-MCP_SPEC="${4:-build123d-mcp==0.3.83}"
+MCP_SPEC="${4:-build123d-mcp==0.3.90}"
 EXEC_TIMEOUT="${5:-}"
 PROMPT_STYLE="${CGB_PROMPT_STYLE:-default}"
 FORCE_RECOGNITION="${CGB_FORCE_RECOGNITION:-0}"
@@ -108,6 +108,8 @@ elif [[ "$TASK" == "editing" && "$RECOGNITION_POLICY" == "required-in-edit-plann
   PLAN_INSTRUCTION="The only project workspace for this fixture is $WORK. Inspect input.png, input.step, edit_description.txt, and renders/ using read-only file and image tools. Before manually walking topology, you MUST call inspect_features(target='input.step') once with families omitted for the compact inventory. After reading that inventory, call inspect_features again with the target family plus any co-located interior/transition families (holes, blends, fillets) at the same footprint, and pass feature_ids as a comma-separated string of the returned ids to fetch exact caller-frame analytic face descriptors. An explicit empty family is evidence of a recogniser miss: record it and continue with conventional inspection rather than substituting a nearby feature. Then make a concise, concrete CAD implementation plan covering the confirmed target, any hidden interior cavities, dimensions, construction order, diff_step verification, validation, and final output.step promotion. This planning turn may import and inspect geometry but must not modify it or export output.step. Do not delegate to subagents and do not use the browser or web. Do not finish the plan before the required compact-inventory inspect_features call has completed."
 elif [[ "$TASK" == "editing" && "$RECOGNITION_POLICY" == "repair-first-then-strict-recognition" ]]; then
   PLAN_INSTRUCTION="The only project workspace for this fixture is $WORK. Inspect input.png, input.step, edit_description.txt, and renders/ using read-only file and image tools. Import input.step as object_name='part' and validate it. If the imported B-rep is not gate-clean, call locate_gate_defects(object_name='part') and repair_advice with the reported defect classes, then make a general defect-class repair plan using topology and geometric evidence rather than brittle face indices. The execution turn will have a fresh MCP session, so do not rely on planning-session objects or snapshots. Plan to establish a repaired baseline that passes validate after STEP export and re-import before calling inspect_features or attempting the requested edit. This planning turn may inspect geometry but must not mutate it or export output.step. Do not delegate to subagents and do not use the browser or web."
+elif [[ "$TASK" == "editing" ]]; then
+  PLAN_INSTRUCTION="The only project workspace for this fixture is $WORK. Inspect input.png, edit_description.txt, and renders/ using read-only file and image tools. Do not read input.step as text; import it into the build123d MCP as object_name='part' and confirm the target feature and its current dimensions with MCP inspection tools such as inspect_features, find_holes, measure, and render_view. Then make a concise, concrete CAD implementation plan covering the confirmed target, the requested direction and magnitude, construction order, validation, and final output.step export. The execution turn will have a fresh MCP session, so record the evidence the plan relies on rather than planning-session object handles. This planning turn may import and inspect geometry but must not modify it or export output.step. Do not delegate to subagents and do not use the browser or web. Return a final plan that can be executed immediately in the next turn."
 else
   PLAN_INSTRUCTION="The only project workspace for this fixture is $WORK. First inspect its input.png and, when present, input.step, edit_description.txt, and renders/ using read-only file and image tools. Then make a concise, concrete CAD implementation plan. Resolve the visible dimensions, target features, construction order, validation checks, and final export path. This is the planning turn: do not modify files or geometry yet. Do not delegate to subagents and do not use the browser or web. Return a final plan that can be executed immediately in the next turn."
 fi
@@ -122,7 +124,7 @@ $PROMPT_TEXT" \
   --model "$MODEL" \
   "${EFFORT_ARGS[@]}" \
   --output-format stream-json \
-  --print-timeout 90m \
+  --print-timeout 120m \
   > plan.stream.jsonl
 
 CONVERSATION_ID="$(jq -r 'select(.event == "init") | .conversation_id' plan.stream.jsonl | head -n1)"
@@ -159,7 +161,7 @@ if [[ "$TASK" == "editing" && "$RECOGNITION_POLICY" == "required-in-edit-plannin
     --model "$MODEL" \
     "${EFFORT_ARGS[@]}" \
     --output-format stream-json \
-    --print-timeout 90m \
+    --print-timeout 120m \
     >> plan.stream.jsonl
 fi
 
@@ -176,6 +178,8 @@ elif [[ "$TASK" == "editing" && "$RECOGNITION_POLICY" == "required-in-edit-execu
   EXECUTE_INSTRUCTION="Execute the plan now. This execution turn has a fresh build123d MCP session: do not rely on any object, snapshot, or face index from planning. First import input.step as object_name='part', validate it, and call bank_candidate(filename='$OUT', object_name='part', snapshot_name='valid_baseline') to establish the safe floor. Before manually walking topology, you MUST call inspect_features(target='input.step') once with families omitted, then call it with families as a comma-separated string naming the relevant family plus any co-located interior/transition families (e.g. "holes,blends,fillets"), and pass feature_ids as a comma-separated string of the returned ids to fetch analytic face descriptors. Match live B-rep faces inside execute() statelessly via select_faces(part, ...) rather than assuming STEP face IDs equal part.faces() indices. If recognition returns no matching feature, record a recogniser miss and use a bounded conventional fallback: after at most eight exploratory execute() calls without a validate-clean candidate, retain the banked baseline. Work autonomously in this directory and use build123d MCP tools for all CAD work. After editing, call diff_step(old='input.step', new=<candidate>), verify that adapted/planar_deltas match the request, that removed (orphaned) and added (new) contain zero unintended collateral features, and that unchanged_faces are preserved, then promote with bank_candidate(filename='$OUT', object_name=<candidate>, snapshot_name='final'). Reject the candidate and retain the baseline if collateral features were orphaned or unrelated geometry changed. Do not merely restate or revise the plan. Do not delegate to subagents and do not use the browser or web."
 elif [[ "$TASK" == "editing" && "$RECOGNITION_POLICY" == "repair-first-then-strict-recognition" ]]; then
   EXECUTE_INSTRUCTION="Execute the plan now. This execution turn has a fresh build123d MCP session; do not reuse planning-session objects, snapshots, or face indices. Import input.step as object_name='part' and call bank_candidate(filename='$OUT', object_name='part', snapshot_name='valid_baseline'). If banked is false, call locate_gate_defects(object_name='part') and repair_advice using the reported defect classes, then make the smallest local topology repair that preserves envelope and volume within defect tolerance and retry bank_candidate until banked is true; do not attempt the requested edit on an invalid baseline. Only then call inspect_features(target='part') with families omitted, make targeted family + feature_ids calls (checking co-located interior cavities/blends), and match live faces inside execute() statelessly via select_faces(part, ...). Apply the requested edit to the repaired baseline, verify it with diff_step(old='part', new=<candidate>) (confirming adapted/planar_deltas, zero unintended removed/added features, and preserved unchanged_faces), and promote only via bank_candidate(filename='$OUT', object_name=<candidate>, snapshot_name='final'). A changed candidate that fails the round-trip gate or orphans collateral features must never replace the clean repaired baseline. Do not merely restate the plan, delegate, or use the browser or web."
+elif [[ "$TASK" == "generation" ]]; then
+  EXECUTE_INSTRUCTION="Execute the plan now. Work autonomously in this directory, using the build123d MCP tools for all CAD construction, inspection, validation, and export. Do not merely restate or revise the plan. Do not delegate to subagents and do not use the browser or web. As soon as any candidate passes validate, export it to exactly $OUT so a valid result is always on disk, then refine and overwrite it only with a better validate/export-clean candidate. If one feature or boolean keeps producing an invalid solid after about eight focused execute() attempts, stop debugging it: export the best valid simplification (for example without that feature or with a plainer join) and move on to the remaining features. Continue until a validate/export-clean STEP exists exactly at $OUT."
 else
   EXECUTE_INSTRUCTION="Execute the plan now. Work autonomously in this directory, using the build123d MCP tools for all CAD construction, inspection, validation, and export. Do not merely restate or revise the plan. Do not delegate to subagents and do not use the browser or web. Continue until a validate/export-clean STEP exists exactly at $OUT; for an editing fixture, preserve the banked baseline unless a changed candidate is proven better."
 fi
@@ -189,7 +193,7 @@ agy --print "$EXECUTE_INSTRUCTION" \
   --model "$MODEL" \
   "${EFFORT_ARGS[@]}" \
   --output-format stream-json \
-  --print-timeout 90m \
+  --print-timeout 120m \
   > execute.stream.jsonl
 
 cat execute.stream.jsonl >> stream.jsonl

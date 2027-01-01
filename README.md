@@ -49,12 +49,12 @@ on the right side of the line:
 ./run_sweep.sh <fixtures_file> <run_name> [model] [mcp_spec] [jobs] [exec_timeout]
 
 # one fixture id per line; work/ and results/ are created per run name
-./run_sweep.sh splits/test.txt opus48-v1 claude-opus-4-8 build123d-mcp==0.3.72 5 240
+./run_sweep.sh splits/test.txt opus48-v1 claude-opus-4-8 build123d-mcp==0.4.1 5 240
 ```
 
 `model` defaults to `claude-opus-4-8` (`claude-*` routes to Claude Code; any
 other id, e.g. `gpt-5.5`, routes to the Codex CLI driver — see below). `mcp_spec`
-defaults to the reproducible pin `build123d-mcp==0.3.81`. `jobs` (fixtures run concurrently;
+defaults to the reproducible pin `build123d-mcp==0.4.1`. `jobs` (fixtures run concurrently;
 each has its own work dir, so parallel runs never collide) defaults to `4` —
 lower it if you hit API rate limits (429s). By default `run_sweep.sh` schedules
 fixtures Longest-Processing-Time-First (heavy editing STEPs first, then generation;
@@ -66,6 +66,9 @@ both drivers as `--exec-timeout`) defaults to each server's own default
 fixture is fetched, run through `harness/run_fixture.sh` (generation or editing
 is auto-detected from the fixture's files), and the result copied to
 `results/<run_name>/<id>/output.step`. Per-fixture failures don't abort the sweep.
+Editing-only sweeps (all fixture ids 2xx or self-bench 91xx) are capped at 3
+concurrent fixtures, because edit sessions import large source parts and 4 or
+more exhausted RAM on an 8 GB host; override with `CGB_EDIT_MAX_JOBS`.
 
 Override `mcp_spec` explicitly when testing another release or a local build.
 Reported comparisons should always use an exact version; a moving `@latest`
@@ -115,16 +118,16 @@ Code, against the *same* build123d-mcp and the *same* generic prompts — a seco
 `claude-*` routes to Claude Code, anything else routes to the Codex driver.
 
 ```bash
-./run_sweep.sh splits/test.txt gpt55-v1 gpt-5.5 build123d-mcp==0.3.72 5
+./run_sweep.sh splits/test.txt gpt55-v1 gpt-5.5 build123d-mcp==0.4.1 5
 ```
 
 **Reasoning effort** is part of the scored system, so pin it explicitly with a
 `model:effort` suffix instead of letting it inherit `~/.codex/config.toml`:
 
 ```bash
-./run_sweep.sh splits/test.txt gpt55-hi gpt-5.5:high build123d-mcp==0.3.72 5   # -c model_reasoning_effort=high
-./run_sweep.sh splits/test.txt gpt55-lo gpt-5.5:low  build123d-mcp==0.3.72 5
-./run_sweep.sh splits/test.txt gpt55-md gpt-5.5      build123d-mcp==0.3.72 5   # no suffix -> config default
+./run_sweep.sh splits/test.txt gpt55-hi gpt-5.5:high build123d-mcp==0.4.1 5   # -c model_reasoning_effort=high
+./run_sweep.sh splits/test.txt gpt55-lo gpt-5.5:low  build123d-mcp==0.4.1 5
+./run_sweep.sh splits/test.txt gpt55-md gpt-5.5      build123d-mcp==0.4.1 5   # no suffix -> config default
 ```
 
 The driver splits the suffix off (`-m gpt-5.5 -c model_reasoning_effort=high`),
@@ -164,7 +167,7 @@ the separately configured build123d MCP subprocess remains available for CAD.
 
 ```bash
 ./run_sweep.sh splits/gemini37-flash-smoke6.txt agy-gemini37-high-plan \
-    agy/gemini-3.7-flash-high build123d-mcp==0.3.83 6 240
+    agy/gemini-3.7-flash-high build123d-mcp==0.4.1 6 240
 ```
 
 `run_sweep.sh` pins the selected MCP command in Agy's user-level `build123d`
@@ -239,7 +242,7 @@ not modify or depend on the default provider in `~/.codex/config.toml`.
 ```bash
 export AI_GATEWAY_API_KEY="..."
 ./run_sweep.sh splits/gemini37-flash-smoke6.txt gemini37-flash-v1 \
-    google/gemini-3.7-flash:medium build123d-mcp==0.3.83 1 240
+    google/gemini-3.7-flash:medium build123d-mcp==0.4.1 1 240
 ```
 
 The model id, reasoning effort, agent driver, gateway provider/endpoint, MCP
@@ -299,7 +302,7 @@ and Linux, include `git+https://github.com/huggingface/cadgenbench` so
 
 ```bash
 uv run --python 3.12 --with "git+https://github.com/huggingface/cadgenbench" \
-    --with build123d-mcp==0.3.90 --with trimesh --with scipy \
+    --with build123d-mcp==0.4.1 --with trimesh --with scipy \
     python package_submission.py results/opus48-v1
 ```
 
@@ -311,7 +314,7 @@ pre-flight check, not as the official leaderboard verdict.
 To build the upload artifact, add `--zip`:
 
 ```bash
-uv run --python 3.12 --with build123d-mcp==0.3.72 --with trimesh --with scipy \
+uv run --python 3.12 --with build123d-mcp==0.4.1 --with trimesh --with scipy \
     python package_submission.py results/opus48-v1 \
     --zip
 ```
@@ -327,7 +330,7 @@ For a smoke/debug upload that should contain only a smaller fixture universe,
 override the padding list explicitly:
 
 ```bash
-uv run --python 3.12 --with build123d-mcp==0.3.72 --with trimesh --with scipy \
+uv run --python 3.12 --with build123d-mcp==0.4.1 --with trimesh --with scipy \
     python package_submission.py results/gpt55-v0372-smoke5 \
     --zip --full-set splits/smoke4-v0372.txt
 ```
@@ -336,7 +339,7 @@ For a leaderboard-style upload from a partial run where you still want every
 canonical fixture directory present, keep the default `--full-set splits/all.txt`:
 
 ```bash
-uv run --python 3.12 --with build123d-mcp==0.3.72 --with trimesh --with scipy \
+uv run --python 3.12 --with build123d-mcp==0.4.1 --with trimesh --with scipy \
     python package_submission.py results/gpt55-v0372-smoke5 \
     --zip
 ```
@@ -426,7 +429,7 @@ On Apple Silicon macOS (`arm64`) and Linux, `package_submission.py` automaticall
 uses `cadgenbench.common.validity.validate_step` (BRepCheck + B-rep watertightness
 + welded manifold mesh + 1M-triangle + 50 MB ceiling) whenever `cadgenbench` is
 present in the `uv run` environment (`--with "git+https://github.com/huggingface/cadgenbench"`
-paired with `--with build123d-mcp==0.3.90` for compatible `build123d`/`OCP` wheels),
+paired with `--with build123d-mcp==0.4.1` for compatible `build123d`/`OCP` wheels),
 without needing `sanity_check_submission.py` or `open3d`/`nlopt` on `x86_64`. When
 `cadgenbench` is omitted, it falls back cleanly to `build123d-mcp`'s out-of-process
 exact mesh gate. The Hugging Face Space's Linux evaluation remains the final

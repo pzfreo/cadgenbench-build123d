@@ -20,7 +20,7 @@ why a clean commit matters before every reportable run.
 See README.md § "Validate / package the submission" for the command and what it writes.
 
 - On Apple Silicon macOS (`arm64`) and Linux, run `package_submission.py` via
-  `uv run --python 3.12 --with "git+https://github.com/huggingface/cadgenbench" --with build123d-mcp==0.3.90 --with trimesh --with scipy python package_submission.py results/<run>`
+  `uv run --python 3.12 --with "git+https://github.com/huggingface/cadgenbench" --with build123d-mcp==0.4.1 --with trimesh --with scipy python package_submission.py results/<run>`
   so `proxy_gate()` imports and runs `cadgenbench.common.validity.validate_step` directly
   (predicting 81/81 HF validity accurately). Always run `package_submission.py` on
   both candidate sweeps **before** `tools/blind_review.py --list-disagreements` so

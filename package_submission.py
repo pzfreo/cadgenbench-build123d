@@ -24,7 +24,6 @@ import zipfile
 from pathlib import Path
 
 CANDIDATE_NAMES = ("output.step", "output.stp", "output.stl", "output.obj", "output.off", "output.3mf", "output.ply")
-MAX_STEP_FILE_BYTES = 50_000_000
 
 
 def _detect_gate_engine(preferred="auto"):
@@ -114,6 +113,14 @@ def resolve_submission_name(manifest, requested_name=None):
     return requested_name
 
 
+# CADGenBench's validity gate rejects STEP files above this size outright
+# (cadgenbench.common.validity.MAX_STEP_FILE_BYTES), before any geometry check.
+# The build123d-mcp gate does not check file size, so mirror it here.
+MAX_STEP_FILE_BYTES = 50_000_000
+# Likewise its mesh ceiling, which build123d-mcp reports but does not judge.
+MAX_MESH_TRIANGLES = 1_000_000
+
+
 def resolve_display_name(manifest, requested_name=None):
     """Return a free-text leaderboard label while preserving system identity."""
     if requested_name is None:
@@ -135,6 +142,18 @@ def resolve_display_name(manifest, requested_name=None):
     return name
 
 
+def _apply_mesh_ceiling(report):
+    """Fail a build123d-mcp report whose mesh CADGenBench would reject as too dense."""
+    triangles = report.get("mesh_triangles", 0)
+    if triangles > MAX_MESH_TRIANGLES:
+        report["passes_gate"] = False
+        report["reasons"] = [
+            *report.get("reasons", []),
+            f"mesh has {triangles} triangles, over CADGenBench's {MAX_MESH_TRIANGLES} ceiling",
+        ]
+    return report
+
+
 def proxy_gate(step_path, engine="auto"):
     """Run the local STEP validity gate (preferring cadgenbench.validate_step when installed)."""
     step_path = Path(step_path)
@@ -148,7 +167,7 @@ def proxy_gate(step_path, engine="auto"):
             "gate_engine": resolved,
             "warnings": [],
         }
-    if size > MAX_STEP_FILE_BYTES:
+    if str(step_path).lower().endswith((".step", ".stp")) and size > MAX_STEP_FILE_BYTES:
         return {
             "passes_gate": False,
             "reasons": [
@@ -186,7 +205,7 @@ def proxy_gate(step_path, engine="auto"):
                 require_mesh_verified=True,
             )
             rep["gate_engine"] = "build123d-mcp"
-            return rep
+            return _apply_mesh_ceiling(rep)
 
     from build123d import Compound, import_step
     from build123d_mcp.tools.validate import MeshGateResult, _gate_report, _run_mesh_gate_subprocess
@@ -219,7 +238,7 @@ def proxy_gate(step_path, engine="auto"):
         mesh_override=mesh_override if mesh_override is not None else MeshGateResult.unchecked(),
     )
     rep["gate_engine"] = "build123d-mcp"
-    return rep
+    return _apply_mesh_ceiling(rep)
 
 
 def describe_task_sources(task_sources):

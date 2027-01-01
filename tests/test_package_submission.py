@@ -1,7 +1,11 @@
+import os
+import tempfile
 import unittest
 
 from package_submission import (
+    MAX_MESH_TRIANGLES,
     MAX_STEP_FILE_BYTES,
+    _apply_mesh_ceiling,
     derive_submission_name,
     describe_task_sources,
     proxy_gate,
@@ -124,6 +128,27 @@ class SubmissionNameTests(unittest.TestCase):
                 rep_big = proxy_gate(nonempty, engine="build123d-mcp")
             self.assertFalse(rep_big["passes_gate"])
             self.assertIn("ceiling", rep_big["reasons"][0])
+
+
+class ProxyGateSizeTests(unittest.TestCase):
+    def test_oversize_step_fails_before_geometry_is_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            step = os.path.join(tmp, "output.step")
+            with open(step, "wb") as fh:
+                fh.truncate(MAX_STEP_FILE_BYTES + 1)  # sparse; not valid STEP
+            report = proxy_gate(step)
+        self.assertFalse(report["passes_gate"])
+        self.assertIn("ceiling", report["reasons"][0])
+
+
+class MeshCeilingTests(unittest.TestCase):
+    def test_only_a_mesh_over_the_ceiling_fails(self):
+        for triangles, passes in ((MAX_MESH_TRIANGLES, True), (MAX_MESH_TRIANGLES + 1, False)):
+            report = _apply_mesh_ceiling(
+                {"passes_gate": True, "reasons": [], "mesh_triangles": triangles}
+            )
+            self.assertEqual(report["passes_gate"], passes)
+            self.assertEqual(len(report["reasons"]), 0 if passes else 1)
 
 
 if __name__ == "__main__":

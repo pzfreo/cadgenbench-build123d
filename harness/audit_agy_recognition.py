@@ -55,6 +55,9 @@ def _is_step_path_target(arguments: dict) -> bool:
 def _has_result_hits(result: dict) -> bool:
     if result.get("returned", 0) > 0:
         return True
+    surfaces = result.get("surfaces")
+    if isinstance(surfaces, list) and len(surfaces) > 0:
+        return True
     features = result.get("features")
     if isinstance(features, list) and len(features) > 0:
         return True
@@ -118,6 +121,22 @@ def audit(path: Path) -> dict:
                         targeted_hits += 1
                     else:
                         targeted_misses += 1
+        elif name == "inspect_surfaces":
+            recognition_calls += 1
+            valid_source = imported_part or _is_step_path_target(arguments)
+            recognition_after_import = recognition_after_import or valid_source
+            targeted_calls += 1
+            try:
+                result = json.loads(_tool_output(step))
+            except (json.JSONDecodeError, OSError):
+                targeted_unknown += 1
+            else:
+                if result.get("error"):
+                    targeted_errors += 1
+                elif _has_result_hits(result):
+                    targeted_hits += 1
+                else:
+                    targeted_misses += 1
         elif name == "diff_step":
             diff_step_calls += 1
         elif name == "execute":

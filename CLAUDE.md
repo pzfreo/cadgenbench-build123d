@@ -19,24 +19,14 @@ why a clean commit matters before every reportable run.
 
 See README.md § "Validate / package the submission" for the command and what it writes.
 
-**GOTCHA (hit 2026-06-25):** `package_submission.py --official-sanity-check <path>` runs the
-checker with `sys.executable` — the packager's ephemeral uv env, which lacks the
-`cadgenbench` package. It then records `official_status=FAIL` for **every** fixture, but the
-`official_output` is a `ModuleNotFoundError` traceback, **not** a geometry verdict. Do not
-pass this flag — see GOTCHA #2 below for why the intended workaround doesn't help either.
-
-**GOTCHA #2 (hit 2026-06-25, cadgenbench 0.2.0):** running the real
-`sanity_check_submission.py` locally (even directly, bypassing `--official-sanity-check`,
-via `uv run --project /Users/paul/repos/cadgenbench python .../sanity_check_submission.py
-results/<run>/<id>/output.step`) **no longer works on this Mac**. After
-`/Users/paul/repos/cadgenbench` was re-pointed to the official `huggingface/cadgenbench`
-(0.2.0), its deps include `open3d==0.19` (cp312-only wheels) and `nlopt==2.10` (no
-macOS-x86_64 wheel), so the uv env won't build — `uv run --project ...` fails with a "no
-wheel for the current platform" resolver error (not a geometry verdict). So the official
-gate **cannot be run locally under 0.2.0** at all. Fall back to what README.md's
-"proxy, not authoritative" section describes: trust the local proxy gate as a prediction,
-treat the HF Space's own gate as the real verdict. Do not rabbit-hole trying to build
-open3d/nlopt from source locally — upload and let the Space gate.
+- On Apple Silicon macOS (`arm64`) and Linux, run `package_submission.py` via
+  `uv run --python 3.12 --with "git+https://github.com/huggingface/cadgenbench" --with build123d-mcp==0.4.1 --with trimesh --with scipy python package_submission.py results/<run>`
+  so `proxy_gate()` imports and runs `cadgenbench.common.validity.validate_step` directly
+  (predicting 81/81 HF validity accurately). Always run `package_submission.py` on
+  both candidate sweeps **before** `tools/blind_review.py --list-disagreements` so
+  any validity failure is flagged for the 3rd-agent tie-breaker.
+- Avoid `--official-sanity-check <path>`: it invokes a subprocess with `sys.executable`
+  and fails on `x86_64` macOS where `open3d`/`nlopt` lack wheels.
 
 ## Verifying edits actually took (no-op & collateral-damage detection)
 

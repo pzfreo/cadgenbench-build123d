@@ -3,7 +3,9 @@ import tempfile
 import unittest
 
 from package_submission import (
+    MAX_MESH_TRIANGLES,
     MAX_STEP_FILE_BYTES,
+    _apply_mesh_ceiling,
     derive_submission_name,
     describe_task_sources,
     proxy_gate,
@@ -98,6 +100,35 @@ class SubmissionNameTests(unittest.TestCase):
         self.assertIn("Editing fixtures 202,240 overridden", notes[1])
         self.assertIn("repair-first-then-strict-recognition", notes[1])
 
+    def test_proxy_gate_rejects_empty_and_oversized_step_files(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            empty = Path(tmp) / "empty.step"
+            empty.write_bytes(b"")
+            rep = proxy_gate(empty, engine="build123d-mcp")
+            self.assertFalse(rep["passes_gate"])
+            self.assertIn("empty", rep["reasons"][0])
+
+            nonempty = Path(tmp) / "big.step"
+            nonempty.write_bytes(b"ISO-10303-21;")
+            orig_stat = Path.stat
+
+            class FakeStat:
+                st_size = MAX_STEP_FILE_BYTES + 1
+
+            with mock.patch.object(
+                Path,
+                "stat",
+                autospec=True,
+                side_effect=lambda p: FakeStat() if p == nonempty else orig_stat(p),
+            ):
+                rep_big = proxy_gate(nonempty, engine="build123d-mcp")
+            self.assertFalse(rep_big["passes_gate"])
+            self.assertIn("ceiling", rep_big["reasons"][0])
+
 
 class ProxyGateSizeTests(unittest.TestCase):
     def test_oversize_step_fails_before_geometry_is_read(self):
@@ -108,6 +139,16 @@ class ProxyGateSizeTests(unittest.TestCase):
             report = proxy_gate(step)
         self.assertFalse(report["passes_gate"])
         self.assertIn("ceiling", report["reasons"][0])
+
+
+class MeshCeilingTests(unittest.TestCase):
+    def test_only_a_mesh_over_the_ceiling_fails(self):
+        for triangles, passes in ((MAX_MESH_TRIANGLES, True), (MAX_MESH_TRIANGLES + 1, False)):
+            report = _apply_mesh_ceiling(
+                {"passes_gate": True, "reasons": [], "mesh_triangles": triangles}
+            )
+            self.assertEqual(report["passes_gate"], passes)
+            self.assertEqual(len(report["reasons"]), 0 if passes else 1)
 
 
 if __name__ == "__main__":

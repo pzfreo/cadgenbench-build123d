@@ -26,6 +26,17 @@ from pathlib import Path
 CANDIDATE_NAMES = ("output.step", "output.stp", "output.stl", "output.obj", "output.off", "output.3mf", "output.ply")
 
 
+def _detect_gate_engine(preferred="auto"):
+    if preferred in {"cadgenbench", "build123d-mcp"}:
+        return preferred
+    try:
+        import cadgenbench.common.validity  # noqa: F401
+
+        return "cadgenbench"
+    except ImportError:
+        return "build123d-mcp"
+
+
 def _mcp_version(manifest):
     """Return the sweep-time MCP version, falling back to package-time metadata."""
     rm = manifest.get("run_meta", {})
@@ -106,6 +117,8 @@ def resolve_submission_name(manifest, requested_name=None):
 # (cadgenbench.common.validity.MAX_STEP_FILE_BYTES), before any geometry check.
 # The build123d-mcp gate does not check file size, so mirror it here.
 MAX_STEP_FILE_BYTES = 50_000_000
+# Likewise its mesh ceiling, which build123d-mcp reports but does not judge.
+MAX_MESH_TRIANGLES = 1_000_000
 
 
 def resolve_display_name(manifest, requested_name=None):
@@ -129,9 +142,31 @@ def resolve_display_name(manifest, requested_name=None):
     return name
 
 
-def proxy_gate(step_path):
-    """Run the build123d-mcp validity gate on a STEP/STL and return its report."""
-    size = Path(step_path).stat().st_size
+def _apply_mesh_ceiling(report):
+    """Fail a build123d-mcp report whose mesh CADGenBench would reject as too dense."""
+    triangles = report.get("mesh_triangles", 0)
+    if triangles > MAX_MESH_TRIANGLES:
+        report["passes_gate"] = False
+        report["reasons"] = [
+            *report.get("reasons", []),
+            f"mesh has {triangles} triangles, over CADGenBench's {MAX_MESH_TRIANGLES} ceiling",
+        ]
+    return report
+
+
+def proxy_gate(step_path, engine="auto"):
+    """Run the local STEP validity gate (preferring cadgenbench.validate_step when installed)."""
+    step_path = Path(step_path)
+    size = step_path.stat().st_size
+    resolved = _detect_gate_engine(engine)
+    if size == 0:
+        return {
+            "passes_gate": False,
+            "reasons": ["STEP file is empty (0 bytes)"],
+            "mesh_check": "skipped",
+            "gate_engine": resolved,
+            "warnings": [],
+        }
     if str(step_path).lower().endswith((".step", ".stp")) and size > MAX_STEP_FILE_BYTES:
         return {
             "passes_gate": False,
@@ -140,10 +175,40 @@ def proxy_gate(step_path):
                 f"{MAX_STEP_FILE_BYTES}-byte ceiling; the grader rejects it unread"
             ],
             "mesh_check": "skipped",
+            "gate_engine": resolved,
             "warnings": [],
         }
-    from build123d import import_step
-    from build123d_mcp.tools.validate import _gate_report, _run_mesh_gate_subprocess
+
+    if resolved == "cadgenbench" and str(step_path).lower().endswith((".step", ".stp")):
+        from cadgenbench.common.validity import validate_step
+
+        res = validate_step(step_path)
+        return {
+            "passes_gate": bool(res.is_valid),
+            "brep_valid": bool(res.is_watertight),
+            "reasons": list(res.topology_errors),
+            "mesh_check": "cadgenbench-validate_step",
+            "gate_engine": "cadgenbench",
+            "warnings": [],
+        }
+
+    if str(step_path).lower().endswith((".step", ".stp")):
+        try:
+            from build123d_mcp.tools.validate import validate_step_file
+        except ImportError:
+            validate_step_file = None
+        if validate_step_file is not None:
+            rep = validate_step_file(
+                str(step_path),
+                timeout=180.0,
+                max_file_bytes=MAX_STEP_FILE_BYTES,
+                require_mesh_verified=True,
+            )
+            rep["gate_engine"] = "build123d-mcp"
+            return _apply_mesh_ceiling(rep)
+
+    from build123d import Compound, import_step
+    from build123d_mcp.tools.validate import MeshGateResult, _gate_report, _run_mesh_gate_subprocess
 
     shp = import_step(str(step_path))
     solids = shp.solids()
@@ -152,27 +217,28 @@ def proxy_gate(step_path):
     elif len(solids) == 1:
         shape = solids[0]
     else:
-        from build123d import Compound
-
         shape = Compound(children=list(solids))
-    # exact=True alone is not enough on a large part: _gate_report's in-process
-    # exact check shares interactive validate()'s 35s wall-clock budget, and on
-    # a big/slow-to-stitch solid it silently falls back to the fast coordinate-
-    # weld check — which cannot detect open edges at all (hardcoded to 0), only
-    # non-manifold ones. That let a submission with 6 real mesh open edges
-    # proxy-PASS locally while both the agent's own export() (which runs this
-    # same check out-of-process, unbounded by the 35s budget) and the real
-    # CADGenBench gate correctly failed it. Packaging is a one-off with no live
-    # session to protect, so run the exact check out-of-process ourselves, the
-    # same way export() does, with a generous timeout instead of that budget.
+
     mesh_override = None
     if str(step_path).lower().endswith((".step", ".stp")):
         mesh_override = _run_mesh_gate_subprocess(str(step_path), timeout=180)
-    return _gate_report(
+        if mesh_override is None:
+            return {
+                "passes_gate": False,
+                "reasons": [
+                    "mesh gate subprocess timed out (>180s) — likely degenerate or un-meshable face"
+                ],
+                "mesh_check": "timeout",
+                "gate_engine": "build123d-mcp",
+                "warnings": [],
+            }
+    rep = _gate_report(
         shape,
         exact=True,
-        mesh_override=mesh_override if mesh_override is not None else (0, 0, 0, 0, 0, False),
+        mesh_override=mesh_override if mesh_override is not None else MeshGateResult.unchecked(),
     )
+    rep["gate_engine"] = "build123d-mcp"
+    return _apply_mesh_ceiling(rep)
 
 
 def describe_task_sources(task_sources):
@@ -289,11 +355,23 @@ def build_submission_zip(
             "(gate-equipped MCP server)"
         )
     task_sources = rm.get("task_sources")
+    blind_review = rm.get("blind_review")
     if isinstance(task_sources, dict) and task_sources:
         source_notes = describe_task_sources(task_sources)
         notes = (
             f"Mixed-task package. {'; '.join(source_notes)}. "
             f"Model {model_desc}; {n_out}/{len(ids)} fixtures produced."
+        )[:500]
+    elif isinstance(blind_review, dict) and blind_review:
+        ca = blind_review.get("candidate_run_a", {})
+        cb = blind_review.get("candidate_run_b", {})
+        tb = blind_review.get("tiebreak_run")
+        tb_note = f" + tiebreak {tb}" if tb else ""
+        notes = (
+            f"Blind-reviewed ({model_desc}) over {ca.get('model', 'A')}:{ca.get('effort', '')} + "
+            f"{cb.get('model', 'B')}:{cb.get('effort', '')}{tb_note} with build123d-mcp "
+            f"{mcp_version}{mcp_revision}. Harness: cadgenbench-build123d @ {commit[:12]}. "
+            f"{n_out}/{len(ids)} fixtures produced."
         )[:500]
     else:
         notes = (
@@ -374,6 +452,12 @@ def main():
             "the canonical stack, version, model, and effort identity"
         ),
     )
+    ap.add_argument(
+        "--gate-engine",
+        choices=("auto", "cadgenbench", "build123d-mcp"),
+        default="auto",
+        help="local validity gate engine (default: auto, preferring cadgenbench.common.validity.validate_step when installed)",
+    )
     args = ap.parse_args()
 
     root = Path(args.results_dir)
@@ -422,8 +506,9 @@ def main():
         else:
             n_present += 1
             try:
-                rep = proxy_gate(step)
+                rep = proxy_gate(step, engine=args.gate_engine)
                 entry["proxy_status"] = "PASS" if rep["passes_gate"] else "FAIL"
+                entry["proxy_gate_engine"] = rep.get("gate_engine")
                 entry["proxy_reasons"] = rep.get("reasons", [])
                 entry["proxy_mesh_check"] = rep.get("mesh_check")
                 entry["proxy_warnings"] = rep.get("warnings", [])
@@ -450,10 +535,11 @@ def main():
     (root / "manifest.json").write_text(json.dumps(manifest, indent=2))
 
     n = len(fixtures)
+    gate_engine = _detect_gate_engine(args.gate_engine)
     print(f"\n=== submission '{root.name}' ===")
     print(f"fixtures listed   : {n}")
     print(f"output present    : {n_present}/{n}  ({n - n_present} missing -> score 0)")
-    print(f"proxy gate PASS   : {n_valid}/{n_present} present  (proxy only — NOT authoritative)")
+    print(f"local gate ({gate_engine}) PASS : {n_valid}/{n_present} present")
     if args.official_sanity_check:
         print(f"official gate PASS: {n_official_pass}/{n_present} present")
     else:

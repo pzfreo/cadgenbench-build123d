@@ -49,6 +49,9 @@ def _is_step_path_target(arguments: dict[str, Any]) -> bool:
 def _has_result_hits(result: dict[str, Any]) -> bool:
     if result.get("returned", 0) > 0:
         return True
+    surfaces = result.get("surfaces")
+    if isinstance(surfaces, list) and len(surfaces) > 0:
+        return True
     features = result.get("features")
     if isinstance(features, list) and len(features) > 0:
         return True
@@ -113,6 +116,11 @@ def audit(path: Path) -> dict[str, Any]:
                         inventory_calls += 1
                     elif has_families:
                         targeted_calls += 1
+                elif name == "inspect_surfaces":
+                    recognition_calls += 1
+                    valid_source = imported_part or _is_step_path_target(arguments)
+                    recognition_after_import = recognition_after_import or valid_source
+                    targeted_calls += 1
                 elif name == "diff_step":
                     diff_step_calls += 1
                 elif name == "execute":
@@ -129,11 +137,12 @@ def audit(path: Path) -> dict[str, Any]:
                 if not isinstance(block, dict) or block.get("type") != "tool_result":
                     continue
                 call = pending.get(str(block.get("tool_use_id", "")))
-                if call is None or call[0] not in {"inspect_features", "recognise_features"}:
+                if call is None or call[0] not in {"inspect_features", "recognise_features", "inspect_surfaces"}:
                     continue
-                families = call[1].get("families")
-                if families in (None, "", []):
-                    continue
+                if call[0] != "inspect_surfaces":
+                    families = call[1].get("families")
+                    if families in (None, "", []):
+                        continue
                 if block.get("is_error"):
                     targeted_errors += 1
                     continue

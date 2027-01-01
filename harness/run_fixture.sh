@@ -8,7 +8,7 @@
 #   fixture_input_dir : holds input.png (generation) and optionally input.step (editing)
 #   work_dir          : output.step + stream.jsonl + filtered.log land here
 #   model             : claude model id (default: claude-opus-4-8)
-#   mcp_spec          : build123d-mcp version spec for uv tool run (default: build123d-mcp==0.3.90)
+#   mcp_spec          : build123d-mcp version spec for uv tool run (default: build123d-mcp==0.4.1)
 #   exec_timeout      : seconds, passed as --exec-timeout (default: server's own, 120s)
 #
 # Live log (in another terminal):
@@ -19,7 +19,7 @@ set -euo pipefail
 FIX="${1:?fixture input dir}"
 WORK="${2:?work dir}"
 MODEL="${3:-claude-opus-4-8}"
-MCP_SPEC="${4:-build123d-mcp==0.3.90}"
+MCP_SPEC="${4:-build123d-mcp==0.4.1}"
 EXEC_TIMEOUT="${5:-}"
 
 # Optional reasoning-effort suffix on the model id: "claude-fable-5:xhigh" ->
@@ -163,7 +163,7 @@ cd "$WORK"
 # "conforms: true" result reliably reads to the model as a stop signal regardless
 # of prompt caveats saying otherwise (build123d-mcp#362). The Codex driver has no
 # equivalent allowlist, so this can only be hard-blocked here.
-ALLOWED="mcp__build123d__execute,mcp__build123d__render_view,mcp__build123d__measure,mcp__build123d__compare,mcp__build123d__validate,mcp__build123d__export,mcp__build123d__bank_candidate,mcp__build123d__import_cad_file,mcp__build123d__save_snapshot,mcp__build123d__restore_snapshot,mcp__build123d__find_holes,mcp__build123d__find_hole_patterns,mcp__build123d__find_bosses,mcp__build123d__find_bored_bosses,mcp__build123d__cross_sections,mcp__build123d__session_state,mcp__build123d__last_error,mcp__build123d__resolve,mcp__build123d__locate_gate_defects,mcp__build123d__repair_advice,mcp__build123d__recognise_features,mcp__build123d__inspect_features,mcp__build123d__diff_step"
+ALLOWED="mcp__build123d__execute,mcp__build123d__render_view,mcp__build123d__measure,mcp__build123d__compare,mcp__build123d__validate,mcp__build123d__export,mcp__build123d__bank_candidate,mcp__build123d__import_cad_file,mcp__build123d__save_snapshot,mcp__build123d__restore_snapshot,mcp__build123d__find_holes,mcp__build123d__find_hole_patterns,mcp__build123d__find_bosses,mcp__build123d__find_bored_bosses,mcp__build123d__cross_sections,mcp__build123d__session_state,mcp__build123d__last_error,mcp__build123d__resolve,mcp__build123d__locate_gate_defects,mcp__build123d__repair_advice,mcp__build123d__inspect_features,mcp__build123d__inspect_surfaces,mcp__build123d__diff_step"
 
 # Eagerly load the build123d MCP tool schemas instead of deferring them behind
 # the ToolSearch tool (Claude Code's default). Deferral cost ~3 ToolSearch calls

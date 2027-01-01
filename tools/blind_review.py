@@ -191,6 +191,12 @@ def _is_candidate_clean(c: dict) -> bool:
     return True
 
 
+def fix_allowed(bundle: dict, slot_map: dict[str, str]) -> bool:
+    """A reviewer rebuild is allowed only when every candidate is missing or fails validity."""
+    cands = bundle.get("candidates") or {}
+    return not any(_is_candidate_clean(cands.get(f"cand_{s.lower()}") or {}) for s in slot_map)
+
+
 def check_single_valid_fast_pick(
     bundle: dict,
     slot_map: dict[str, str],
@@ -741,7 +747,6 @@ def review_one(
     resume: bool = False,
     unanimous_fast_path: bool = True,
     tiebreak_run: Path | None = None,
-    allow_fix: bool = False,
 ) -> dict[str, Any]:
     work_root = REPO_ROOT / "work" / out_run
     res_dir = REPO_ROOT / "results" / out_run / fid
@@ -880,12 +885,15 @@ def review_one(
             task_spec = f"Reproduce the part accurately from dimensioned drawing(s): {', '.join(imgs)}."
             in_summary = ", ".join(imgs)
 
+        may_fix = fix_allowed(bundle, slot_map)
         fix_policy = (
-            "FIX is enabled (--allow-fix): use Python with `"
-            + sys.executable
-            + "` ONLY if EVERY candidate fails validity or misses a hard printed dimension/chirality requirement; otherwise prefer PICK_A | PICK_B | PICK_C."
-            if allow_fix
-            else "PICK-only mode (default): choose the strongest valid candidate (`PICK_A`, `PICK_B`, or `PICK_C` when `cand_c/` is present) and copy its `output.step` directly to `{OUTPUT}`. Do NOT rebuild geometry from scratch unless every candidate failed validity."
+            "Every candidate is missing or fails the validity gate, so none can score as it stands. Use `FIX`: "
+            f"repair or rebuild with Python (`{sys.executable}`), starting from the candidate closest to the "
+            "specification, and write a valid STEP to `{OUTPUT}`."
+            if may_fix
+            else "PICK only. Choose the candidate most likely to score best (`PICK_A`, `PICK_B`, or `PICK_C` when "
+            "`cand_c/` is present) and copy its `output.step` unchanged to `{OUTPUT}`. Do NOT repair, modify or "
+            "rebuild geometry, even if the best candidate has flaws; list them in `decision.json` instead."
         ).replace("{OUTPUT}", out_path)
 
         prompt_text = (
@@ -897,6 +905,12 @@ def review_one(
         )
         stream_path = tmp_work / "stream.jsonl"
         env = os.environ.copy()
+        # Reviews use the CLI subscription logins unless explicitly told otherwise.
+        if is_codex and not reviewer_model.startswith("google/"):
+            env.pop("OPENAI_API_KEY", None)
+            env.pop("CODEX_API_KEY", None)
+        elif not is_agy and env.get("CGB_CLAUDE_USE_API_KEY", "0") != "1":
+            env.pop("ANTHROPIC_API_KEY", None)
         stdin_bytes: bytes | None = None
 
         if is_codex:
@@ -1053,6 +1067,16 @@ def review_one(
         else:
             chosen_source = "UNKNOWN"
 
+        # Enforce the policy in code: a PICK always ships that candidate's own bytes, and
+        # anything else is discarded while a valid candidate exists.
+        out_step = tmp_work / "output.step"
+        pick_slot = dec_code.removeprefix("PICK_") if dec_code.startswith("PICK_") else ""
+        picked = tmp_work / f"cand_{pick_slot.lower()}" / "output.step"
+        if pick_slot in slot_map and picked.is_file():
+            shutil.copy2(picked, out_step)
+        elif not (may_fix and dec_code == "FIX"):
+            out_step.unlink(missing_ok=True)
+
         # Hard post-review validity check on FIX outputs: never ship an invalid FIX over a valid PICK!
         need_fallback = (
             not (tmp_work / "output.step").is_file() or (tmp_work / "output.step").stat().st_size == 0
@@ -1137,11 +1161,6 @@ def main() -> int:
         default=None,
         help="Optional sparse 3rd candidate results/<run> directory for 3-way tie-breaking",
     )
-    ap.add_argument(
-        "--allow-fix",
-        action="store_true",
-        help="Allow reviewer FIX rebuilds (gated by proxy_gate); default is conservative PICK_A|PICK_B|PICK_C",
-    )
     args = ap.parse_args()
 
     fids = []
@@ -1179,7 +1198,6 @@ def main() -> int:
                 args.resume,
                 unanimous_fast_path,
                 args.tiebreak_run,
-                args.allow_fix,
             )
             for fid in run_order
         ]
@@ -1232,7 +1250,7 @@ def main() -> int:
                 "effort": meta_b.get("reasoning_effort"),
             },
             "reviewer_model": args.reviewer_model,
-            "allow_fix": args.allow_fix,
+            "fix_policy": "only-when-every-candidate-fails-validity",
             "unanimous_fast_path": unanimous_fast_path,
             "lpt_scheduling": not args.no_lpt,
             **({"tiebreak_run": args.tiebreak_run.name} if args.tiebreak_run else {}),

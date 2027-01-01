@@ -90,6 +90,15 @@ Test an unreleased build (e.g. a local branch or `main`):
     claude-opus-4-8 "build123d-mcp @ file:///path/to/build123d-mcp" 5
 ```
 
+Test a dependency version the normal install does not pick yet (e.g. build123d 0.15)
+with a uv overrides file. `run_meta.json` records `build123d_version`:
+
+```bash
+CGB_UV_OVERRIDES=/path/to/build123d-mcp/ci/build123d-next.txt \
+    ./run_sweep.sh splits/gemini37-flash-smoke6.txt smoke6-b123d015-opus56-xhigh \
+    claude-opus-5-6:xhigh "build123d-mcp @ file:///path/to/build123d-mcp" 3 240
+```
+
 **Commit prompt/harness changes before the sweep.** The sweep auto-generates
 `results/<run_name>/run_meta.json` (model, resolved `reasoning_effort`, the
 pinned `mcp_spec`, and the exact git commit of this repo) — the provenance
@@ -286,6 +295,9 @@ For token-efficient **`2 + 1` multi-agent sweeps with 3-way blind review**:
        splits/all.txt results/<run_a> results/<run_b> <reviewed_run> \
        --tiebreak-run results/<run_c> --reviewer-model gpt-6.3-astra:xhigh
    ```
+   The reviewer only picks; it never improves a candidate. A repair (`FIX`) is offered
+   only when every candidate is missing or fails the validity gate, and is kept only if
+   the repaired file passes. The script enforces this, not just the prompt.
 5. Optionally apply blind `lay-flat-z0` rigid pose canonicalization (`det(R)=+1`,
    upright XZ generation fixtures `< 200` only; editing STEPs copied byte-for-byte):
    ```bash
@@ -377,8 +389,9 @@ still loses the in-memory CAD namespace, so ordinary checkpoint/package hygiene
 remains necessary for multi-day runs.
 
 Claude run metadata also stamps `credential_source` as either
-`anthropic-api-key` or `claude-subscription`, based on whether
-`ANTHROPIC_API_KEY` was present at launch. The packager carries this distinction
+`anthropic-api-key` or `claude-subscription`. Runs and reviews use the Claude and
+Codex subscription logins even when an API key is in the shell; set
+`CGB_CLAUDE_USE_API_KEY=1` to bill `ANTHROPIC_API_KEY` instead. The packager carries this distinction
 into the submission notes so API and subscription runs cannot be confused.
 
 Sanity-check the zip before upload when in doubt:

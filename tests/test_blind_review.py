@@ -4,7 +4,9 @@ import re
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+import tools.blind_review as br
 from tools.blind_review import (
     _load_validity_manifest,
     check_single_valid_fast_pick,
@@ -14,6 +16,64 @@ from tools.blind_review import (
     extract_session_trace,
 )
 from tools.canonicalize_pose import choose_transform, transform_step_file
+
+
+class PickOnlyPolicyTests(unittest.TestCase):
+    """The reviewer picks a candidate; it may rebuild only when every candidate fails validity."""
+
+    def review(self, decision, valid_a, valid_b, fix_passes=True):
+        cand = {"present": True, "solids": 1, "faces": 10}
+        bundle = {
+            "task_type": "generation",
+            "candidates": {"cand_a": {**cand, "cgb_valid": valid_a}, "cand_b": {**cand, "cgb_valid": valid_b}},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "harness").mkdir()
+            (root / "harness/prompt_reviewer.txt").write_text("{FIX_POLICY}")
+            (root / ".fixture_cache/106").mkdir(parents=True)
+            (root / ".fixture_cache/106/input.png").write_bytes(b"png")
+            for run in ("one", "two"):
+                (root / "results" / run / "106").mkdir(parents=True)
+                (root / "results" / run / "106/output.step").write_text(run)
+            codex = root / "codex"
+            verdict = json.dumps({"decision": decision})
+            codex.write_text(
+                "#!/bin/sh\ncat > seen_prompt.txt\n"
+                '[ -z "$OPENAI_API_KEY$CODEX_API_KEY" ] || exit 9\n'
+                f"echo reviewer-made > output.step\necho '{verdict}' > decision.json\n"
+            )
+            codex.chmod(0o755)
+            with (
+                mock.patch.object(br, "REPO_ROOT", root),
+                mock.patch.object(br, "_find_codex", return_value=codex),
+                mock.patch.object(br, "precompute_review_bundle", return_value=bundle),
+                mock.patch.object(br.ps, "proxy_gate", return_value={"passes_gate": fix_passes}),
+                mock.patch.dict(os.environ, {"OPENAI_API_KEY": "no", "CODEX_API_KEY": "no"}),
+            ):
+                res = br.review_one("106", root / "results/one", root / "results/two", "out", "gpt-x:xhigh")
+            out = (root / "results/out/106/output.step").read_text().strip()
+            return res, out, (root / "work/out/106_run/seen_prompt.txt").read_text()
+
+    def test_pick_ships_the_candidates_own_bytes(self):
+        res, out, prompt = self.review("PICK_B", True, True)
+        self.assertEqual((res["chosen_source"], out), ("two", "two"))
+        self.assertIn("PICK only", prompt)
+        self.assertEqual(res["reviewer_exit"], 0)
+
+    def test_fix_is_discarded_while_candidates_are_valid(self):
+        res, out, _ = self.review("FIX", True, True)
+        self.assertEqual((res["decision"], out), ("PICK_A", "one"))
+        self.assertTrue(res["fallback"])
+
+    def test_fix_is_used_when_every_candidate_fails(self):
+        res, out, prompt = self.review("FIX", False, False)
+        self.assertEqual((res["chosen_source"], out), ("REVIEWER_FIX", "reviewer-made"))
+        self.assertIn("Use `FIX`", prompt)
+
+    def test_invalid_fix_is_discarded(self):
+        res, out, _ = self.review("FIX", False, False, fix_passes=False)
+        self.assertEqual((res["decision"], out), ("PICK_A", "one"))
 
 
 class BlindReviewAndPoseTests(unittest.TestCase):

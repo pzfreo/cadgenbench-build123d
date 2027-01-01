@@ -62,6 +62,14 @@ case "$MODEL" in
     ;;
 esac
 
+# Use the Codex login (ChatGPT subscription), never an API key from the shell.
+unset OPENAI_API_KEY CODEX_API_KEY
+
+# Optional uv overrides file (e.g. to run a build123d release the normal resolve
+# does not pick yet). Passed as a flag because Codex does not forward UV_OVERRIDE.
+OVERRIDE_ARGS=()
+[[ -n "${CGB_UV_OVERRIDES:-}" ]] && OVERRIDE_ARGS=(--overrides "$CGB_UV_OVERRIDES")
+
 command -v codex >/dev/null || { echo "ERROR: 'codex' (Codex CLI) not on PATH"; exit 1; }
 command -v uv    >/dev/null || { echo "ERROR: 'uv' not on PATH"; exit 1; }
 
@@ -166,7 +174,7 @@ cd "$WORK"
 
 # Pre-warm the tool environment so build123d-mcp is installed before Codex's MCP startup timeout
 # fires on a cold cache (first-run install can be slow).
-uv tool run --python 3.12 "$MCP_SPEC" --version >/dev/null 2>&1 || true
+uv tool run --python 3.12 ${OVERRIDE_ARGS[@]+"${OVERRIDE_ARGS[@]}"} "$MCP_SPEC" --version >/dev/null 2>&1 || true
 
 # Codex has no per-call tool allowlist (unlike Claude's --allowedTools); it exposes
 # all of build123d-mcp's tools to the model. We launch the server with --no-sandbox
@@ -184,7 +192,9 @@ uv tool run --python 3.12 "$MCP_SPEC" --version >/dev/null 2>&1 || true
 # net (#361) has its own budget, so avoiding the timeout beats recovering from
 # it. Keep it comfortably under tool_timeout_sec below, or Codex's own
 # client-side wait gives up first with a less graceful failure.
-MCP_ARGS_JSON="\"tool\",\"run\",\"--python\",\"3.12\",\"$MCP_SPEC\",\"--no-sandbox\",\"--disable-tool-groups\",\"drawing\""
+OVERRIDE_JSON=""
+[[ -n "${CGB_UV_OVERRIDES:-}" ]] && OVERRIDE_JSON="\"--overrides\",\"$CGB_UV_OVERRIDES\","
+MCP_ARGS_JSON="\"tool\",\"run\",\"--python\",\"3.12\",$OVERRIDE_JSON\"$MCP_SPEC\",\"--no-sandbox\",\"--disable-tool-groups\",\"drawing\""
 [[ -n "$EXEC_TIMEOUT" ]] && MCP_ARGS_JSON="$MCP_ARGS_JSON,\"--exec-timeout\",\"$EXEC_TIMEOUT\""
 codex exec \
   --model "$MODEL" \

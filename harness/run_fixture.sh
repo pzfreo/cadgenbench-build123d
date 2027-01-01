@@ -78,13 +78,20 @@ if [[ -f "$FIX/edit_description.txt" ]]; then
   # build the editing prompt (literal substitution — the edit text is arbitrary).
   cp "$FIX/edit_description.txt" "$WORK"/ 2>/dev/null || true
   cp -R "$FIX/renders" "$WORK"/ 2>/dev/null || true
+  case "${CGB_PROMPT_STYLE:-default}" in
+    default|official-baseline-minimal-mcp) EDIT_PROMPT="$HERE/prompt_editing.txt" ;;
+    mcp-guided-compact) EDIT_PROMPT="$HERE/prompt_editing_mcp_guided_compact.txt" ;;
+    *) echo "ERROR: unsupported CGB_PROMPT_STYLE=${CGB_PROMPT_STYLE}"; exit 1 ;;
+  esac
   python3 -c "import sys,pathlib; t=pathlib.Path(sys.argv[1]).read_text(); print(t.replace('{EDIT}', pathlib.Path(sys.argv[2]).read_text().strip()).replace('{OUTPUT}', sys.argv[3]), end='')" \
-    "$HERE/prompt_editing.txt" "$FIX/edit_description.txt" "$OUT" > "$WORK/prompt.txt"
+    "$EDIT_PROMPT" "$FIX/edit_description.txt" "$OUT" > "$WORK/prompt.txt"
   TASK="editing"
 else
   sed "s|{OUTPUT}|$OUT|g" "$HERE/prompt_generation.txt" > "$WORK/prompt.txt"
   TASK="generation"
 fi
+
+BASE_PROMPT="$(cat "$WORK/prompt.txt")"
 
 # The benchmark runs in a trusted, isolated environment, so we launch the MCP
 # server with --no-sandbox: the AST check is skipped and user code gets full
@@ -143,8 +150,12 @@ cd "$WORK"
 # opus48 sweeps. locate_gate_defects (mcp >= 0.3.58) returns the 3D coordinates +
 # B-rep identity of a validity-gate failure so the agent repairs the exact spot
 # instead of blind (the codex path already sees it; the Claude allowlist lacked
-# it). compare verifies fit and, for editing, verifies the edit changed only what
-# was asked. load_part/search_library (no library), the 2D-drawing-authoring
+# it). inspect_features and diff_step expose specify-core's stateless STEP
+# feature recogniser and revision differ for editing (replace deprecated Python
+# quiddity handles and slow OCCT-boolean/Hausdorff shape comparison); diff_step
+# strips specify-core's PMI "verdict" field server-side so it cannot trigger a
+# premature stop. compare remains allowed for generation fit/align checks and
+# older MCP pins. load_part/search_library (no library), the 2D-drawing-authoring
 # tools, reset, and diagnostics are intentionally excluded as irrelevant here.
 # verify_spec/suggest_spec are DELIBERATELY excluded (not just unprompted): across
 # two full 81-fixture runs, fixtures where the agent called them scored worse on
@@ -152,7 +163,7 @@ cd "$WORK"
 # "conforms: true" result reliably reads to the model as a stop signal regardless
 # of prompt caveats saying otherwise (build123d-mcp#362). The Codex driver has no
 # equivalent allowlist, so this can only be hard-blocked here.
-ALLOWED="mcp__build123d__execute,mcp__build123d__render_view,mcp__build123d__measure,mcp__build123d__compare,mcp__build123d__validate,mcp__build123d__export,mcp__build123d__import_cad_file,mcp__build123d__save_snapshot,mcp__build123d__restore_snapshot,mcp__build123d__find_holes,mcp__build123d__find_hole_patterns,mcp__build123d__find_bosses,mcp__build123d__find_bored_bosses,mcp__build123d__cross_sections,mcp__build123d__session_state,mcp__build123d__last_error,mcp__build123d__resolve,mcp__build123d__locate_gate_defects,mcp__build123d__repair_advice,mcp__build123d__recognise_features"
+ALLOWED="mcp__build123d__execute,mcp__build123d__render_view,mcp__build123d__measure,mcp__build123d__compare,mcp__build123d__validate,mcp__build123d__export,mcp__build123d__bank_candidate,mcp__build123d__import_cad_file,mcp__build123d__save_snapshot,mcp__build123d__restore_snapshot,mcp__build123d__find_holes,mcp__build123d__find_hole_patterns,mcp__build123d__find_bosses,mcp__build123d__find_bored_bosses,mcp__build123d__cross_sections,mcp__build123d__session_state,mcp__build123d__last_error,mcp__build123d__resolve,mcp__build123d__locate_gate_defects,mcp__build123d__repair_advice,mcp__build123d__recognise_features,mcp__build123d__inspect_features,mcp__build123d__diff_step"
 
 # Eagerly load the build123d MCP tool schemas instead of deferring them behind
 # the ToolSearch tool (Claude Code's default). Deferral cost ~3 ToolSearch calls
@@ -216,10 +227,24 @@ wait_for_quota_reset() {
     reset=$now
   fi
   target=$((reset + grace))
+  # Weekly / Fable limits reset days away, but the user can reset them by hand.
+  # Every CGB_QUOTA_PROBE_SECONDS (default 600) send a one-word request on a
+  # fresh conversation with the same model: if it is allowed, resume now.
+  probe_every="${CGB_QUOTA_PROBE_SECONDS:-600}"
+  [[ "$probe_every" =~ ^[0-9]+$ ]] || probe_every=600
+  next_probe=$(( $(date +%s) + probe_every ))
   while true; do
     now="$(date +%s)"
     remaining=$((target - now))
     (( remaining <= 0 )) && break
+    if (( remaining > probe_every && now >= next_probe )); then
+      next_probe=$((now + probe_every))
+      if claude -p "Reply with: ok" --model "$MODEL" --output-format stream-json --verbose \
+           --disable-slash-commands > quota_probe.jsonl 2>&1 && ! quota_rejected quota_probe.jsonl; then
+        echo "quota probe allowed: resuming before the scheduled reset"
+        break
+      fi
+    fi
     step=$remaining
     (( step > 60 )) && step=60
     echo "quota wait: ${remaining}s until retry; fixture workspace and MCP session retained"
@@ -244,52 +269,65 @@ CLAUDE_ARGS=(
 : > stream.jsonl
 SESSION_ID=""
 ATTEMPT=1
-while true; do
-  ATTEMPT_LOG="attempt.${ATTEMPT}.stream.jsonl"
-  set +e
-  if [[ -z "$SESSION_ID" ]]; then
-    claude -p "$(cat prompt.txt)" "${CLAUDE_ARGS[@]}" > "$ATTEMPT_LOG" 2>&1
-  else
-    claude -p \
-      "Subscription quota interrupted the previous turn. Continue the same fixture from exactly where you stopped. The workspace and build123d MCP session were deliberately kept alive; inspect session_state if needed, then finish validation and export to $OUT." \
-      --resume "$SESSION_ID" \
-      "${CLAUDE_ARGS[@]}" > "$ATTEMPT_LOG" 2>&1
-  fi
-  CLAUDE_RC=$?
-  set -e
 
-  cat "$ATTEMPT_LOG" >> stream.jsonl
-  if [[ -z "$SESSION_ID" ]]; then
-    # The init event normally arrives first, but rejected rate-limit events also
-    # carry the conversation id. Accept either so an unusually early rejection
-    # can still be resumed rather than abandoning the fixture.
-    # first(...) stops jq at the first match with no pipe: `jq | head -n1` made jq
-    # die of SIGPIPE on a large stream, which under pipefail killed the driver
-    # right here (skipping cleanup, the audit and quota resume).
-    SESSION_ID="$(jq -Rrn 'first(inputs | fromjson? | select(.session_id? | type == "string") | .session_id) // empty' "$ATTEMPT_LOG" 2>/dev/null || true)"
-    [[ "$SESSION_ID" != "null" ]] || SESSION_ID=""
-  fi
+claude_reported_success() {
+  jq -e 'select(.type == "result" and .subtype == "success" and ((.is_error // false) == false))' "$1" >/dev/null 2>&1
+}
 
-  if quota_rejected "$ATTEMPT_LOG"; then
-    [[ -n "$SESSION_ID" ]] || { echo "ERROR: quota rejection arrived without a resumable Claude session id"; exit 1; }
-    RESET_EPOCH="$(quota_reset_epoch "$ATTEMPT_LOG")"
-    echo "quota rejected: retaining fixture process, workspace, Claude conversation $SESSION_ID, and live MCP session"
-    wait_for_quota_reset "$RESET_EPOCH"
+run_claude_turn() {
+  local turn_name="$1" turn_prompt="$2" attempt_log claude_rc reset_epoch
+  while true; do
+    attempt_log="attempt.${ATTEMPT}.${turn_name}.stream.jsonl"
+    set +e
+    if [[ -z "$SESSION_ID" ]]; then
+      claude -p "$turn_prompt" "${CLAUDE_ARGS[@]}" > "$attempt_log" 2>&1
+    else
+      claude -p "$turn_prompt" --resume "$SESSION_ID" "${CLAUDE_ARGS[@]}" > "$attempt_log" 2>&1
+    fi
+    claude_rc=$?
+    set -e
+
+    cat "$attempt_log" >> stream.jsonl
+    if [[ -z "$SESSION_ID" ]]; then
+      # The init event normally arrives first, but rejected rate-limit events also
+      # carry the conversation id. Accept either so an unusually early rejection
+      # can still be resumed rather than abandoning the fixture.
+      # first(...) stops jq at the first match with no pipe: `jq | head -n1` made jq
+      # die of SIGPIPE on a large stream, which under pipefail killed the driver
+      # right here (skipping cleanup, the audit and quota resume).
+      SESSION_ID="$(jq -Rrn 'first(inputs | fromjson? | select(.session_id? | type == "string") | .session_id) // empty' "$attempt_log" 2>/dev/null || true)"
+      [[ "$SESSION_ID" != "null" ]] || SESSION_ID=""
+    fi
+
+    if quota_rejected "$attempt_log"; then
+      [[ -n "$SESSION_ID" ]] || { echo "ERROR: quota rejection arrived without a resumable Claude session id"; return 1; }
+      reset_epoch="$(quota_reset_epoch "$attempt_log")"
+      echo "quota rejected: retaining fixture process, workspace, Claude conversation $SESSION_ID, and live MCP session"
+      wait_for_quota_reset "$reset_epoch"
+      turn_prompt="Subscription quota interrupted the $turn_name turn. Continue exactly where you stopped. The workspace and build123d MCP session were deliberately kept alive; inspect session_state if needed and complete that turn's instructions."
+      ATTEMPT=$((ATTEMPT + 1))
+      continue
+    fi
+
+    if (( claude_rc != 0 )) && ! claude_reported_success "$attempt_log"; then
+      echo "ERROR: Claude $turn_name turn exited $claude_rc without a successful terminal event"
+      return "$claude_rc"
+    fi
+    if (( claude_rc != 0 )); then
+      echo "WARNING: Claude $turn_name turn exited $claude_rc despite a successful terminal event; accepting the transcript result"
+    fi
+    rm -f "$attempt_log"
     ATTEMPT=$((ATTEMPT + 1))
-    continue
-  fi
+    return 0
+  done
+}
 
-  rm -f "$ATTEMPT_LOG"
-  (( CLAUDE_RC == 0 )) || exit "$CLAUDE_RC"
-  break
-done
+run_claude_turn "main" "$BASE_PROMPT" || exit $?
 
-# Report-only recognition audit for editing runs: did the agent use
-# recognise_features() and resolve a handle via recognition_faces()?
 if [[ "$TASK" == "editing" ]]; then
   python3 "$HERE/audit_claude_recognition.py" stream.jsonl > recognition_audit.json 2>/dev/null || true
   if ! jq -e '.recognition_completed and .resolution_requirement_satisfied' recognition_audit.json >/dev/null 2>&1; then
-    echo "NOTE: prompt-guided recognition workflow was not fully used; see recognition_audit.json"
+    echo "WARNING: prompt-guided recognition workflow was not fully used; see recognition_audit.json"
   fi
 fi
 

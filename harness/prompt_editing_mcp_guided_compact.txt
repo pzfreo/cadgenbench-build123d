@@ -1,0 +1,94 @@
+You are an expert CAD engineer. Use the build123d MCP to edit the imported solid in
+`input.step` and write the result to exactly `{OUTPUT}`.
+
+Requested change:
+
+{EDIT}
+
+Reference renders of the starting solid are in `renders/`. Dimensions are in mm.
+Change only the requested feature; preserve every unrelated face, hole, interface,
+body, and dimension.
+
+Use this sequential workflow. Do not batch a gate call with a later-phase call,
+because you must read the gate result before proceeding.
+
+1. Import `input.step` as object `part`, measure it, and validate it. Call
+   `bank_candidate(filename="{OUTPUT}", object_name="part",
+   snapshot_name="valid_baseline")` to establish the scored floor. This checks the
+   written/reimported STEP privately and promotes it only on PASS. If `banked` is
+   false, do not perform the requested edit: call `locate_gate_defects("part")`, then
+   `repair_advice(error_text=<actual gate failure>, goal=<requested edit>,
+   context=<locator diagnosis>)`. Implement the smallest explicit, local topology
+   repair justified by its face/edge/UV evidence (preserving envelope and volume
+   within defect tolerance), validate it, and retry `bank_candidate`. Restore or
+   discard failed candidates; never overwrite the safe floor with one.
+
+2. Only after a baseline is banked, inspect the part through the stateless STEP
+   recogniser (`specify-core`). Call `inspect_features(target="input.step")` (`families` and `feature_ids` are comma-separated strings, not lists) (or the
+   clean baseline object) once without `families` for the compact inventory, then call
+   `inspect_features(target=..., families="holes,fillets")` (a comma-separated string, not a list) for the target family plus any
+   spatially co-located interior/transition families (`holes`, `blends`, `fillets`) at
+   the same footprint. Cast or shelled parts frequently hide blind interior cavities
+   inside raised bosses or behind walls that do not appear in exterior renders; check
+   whether a target feature is solid or uniformly shelled before choosing how to edit
+   it, and never slice across an exterior base plane if an interior cavity rises into
+   that region. Pass `feature_ids="<id>,<id>"` (comma-separated, ids exactly as returned) to fetch exact caller-frame analytic face
+   descriptors (`kind`, `centroid`, `direction`, `origin`, `radius`, `area`), and
+   match live B-rep faces inside `execute()` statelessly with `select_faces(part, ...)`
+   (never assume STEP/recogniser face IDs equal `part.faces()` indices). If a family
+   returns no candidates, use a bounded conventional face search. Confirm all spatial
+   qualifiers and the stated current dimension before editing; use the renders once if
+   coordinates alone leave the target ambiguous. If no feature has the stated current
+   value but exactly one matches every other qualifier, keep it and apply the stated
+   delta to its measured value ("from 15 to 10" on a 25 mm bore -> 20 mm, not 10 mm);
+   record the contradiction. Never do this when a candidate matches the stated value.
+   When more than one geometric
+   candidate remains, enumerate the bounded candidate set in a compact evidence table
+   (position, signed normal/axis, dimensions, boundary loops, and adjacent faces) and
+   rank every candidate against every noun and spatial qualifier in the request. A
+   family match alone is not confirmation. For an annular opening, inspect every
+   planar two-concentric-circle face and its adjoining cylinders; radial thickness and
+   axial position often distinguish two otherwise plausible ends of the same bore.
+
+   Do not silently relabel a requested axis because recognised geometry uses a
+   different CAD axis. Establish the complete signed mapping between the request's
+   named axes/planes and the imported STEP using the axis-labelled reference renders
+   plus the feature geometry. In particular, distinguish `+axis` from `-axis` and
+   the near opening from the far opening. If the mapping remains inconsistent,
+   compare both bounded hypotheses with a render or section before editing; never
+   default to the selected face normal.
+
+3. Modify the existing B-rep rather than rebuilding the part, preferring local face
+   offsetting/replacement and sewing over broad boolean cuts that touch adjacent
+   fillets or interior cavities. Inside execute(), `translate_faces(shape, faces, vector)`
+   and `offset_faces(shape, faces, distance)` (positive adds material) move or offset faces
+   selected with `select_faces` and trim/extend their analytic neighbours locally, e.g.
+   shorten a top-filleted boss by translating its cap and fillet faces together. Each
+   returns a new gated Solid or raises a specific refusal, leaving the input unchanged.
+   Bind the current value, target value, and delta to
+   named variables and apply only the requested change. After each geometry change,
+   validate before further work. Verify the candidate against the clean baseline with
+   `diff_step(old="input.step", new=<candidate>)` (add `render=True` when a visual
+   ghost-overlay check helps confirm scope):
+   - Confirm `adapted` and `planar_deltas` match the requested feature, direction, and
+     magnitude. On top-filleted or capped bosses/holes, cross-check `sizes` deltas
+     (`height`/`depth`) against the moved cap/fillet displacement (`moved`) and
+     analytic face coordinates, because recogniser cap/fillet absorption can flip when
+     a shaft shortens.
+   - Require `removed` (`orphaned`) and `added` (`new`) to be empty unless the request
+     explicitly removes or adds features; any orphaned fillet, chamfer, blend, hole,
+     or tangency regression means collateral damage that must be fixed or rejected.
+   - Confirm `unchanged_faces` and `measures` (`volume`, `bbox`) match the expected
+     analytical change with all unrelated faces preserved.
+
+4. Promote a final candidate only with
+   `bank_candidate(filename="{OUTPUT}", object_name=<candidate>,
+   snapshot_name="final")`. If it is not banked, keep the existing valid floor and
+   use its reported failure with the locator and repair advice. A live validate PASS
+   or an ordinary export is not final proof. If no edited candidate clears the
+   written STEP gate, leave the banked baseline at `{OUTPUT}` and report why.
+
+Work autonomously and persist while calls make measurable progress. Prefer the MCP's
+diagnostic and recognition evidence over long exploratory topology walks. Raw OCP is
+appropriate only for a small explicit repair or edit that build123d cannot express.
+Do not delegate or use the web.
